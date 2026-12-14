@@ -39,6 +39,10 @@ default shape, `{statusCode, message, error}`, where `error` is the status text 
 
 | Code | Status | Meaning | Client action |
 |---|---|---|---|
+| `OTP_COOLDOWN` | 429 | A code was requested too soon after the previous one. | Wait before asking again; show a countdown. |
+| `FRESH_AUTH_REQUIRED` | 403 | The action needs a sign-in from the last 10 minutes. | Sign in again, then retry. |
+| `LAST_PASSKEY` | 409 | The only remaining passkey cannot be deleted. | Add another passkey first. |
+| `INVALID_IMAGE` | 400 | An offer photo does not exist, is not a product upload or belongs to someone else. | Upload the photo again and use the returned id. |
 | `INVALID_PHONE` | 400 | The phone number is not a valid Nigerian number. | Ask the user to check the number. |
 | `OTP_RATE_LIMITED` | 429 | Too many codes requested for this phone. | Wait before requesting another code. |
 | `OTP_WRONG` | 401 | The code does not match. | Let the user try again. |

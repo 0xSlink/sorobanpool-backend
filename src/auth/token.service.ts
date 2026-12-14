@@ -81,7 +81,7 @@ export class TokenService {
     // Access tokens carry the key id and are bound to their session
     const accessToken = await this.jwt.signAsync(
       { sub: userId, roles, sid: session.id },
-      { header: { kid: this.currentKey.id } }
+      { header: { alg: 'HS256', kid: this.currentKey.id } }
     );
     return { accessToken, refreshToken, expiresIn: ACCESS_TTL_SECONDS };
   }
@@ -96,7 +96,7 @@ export class TokenService {
         throw new Error('Session revoked or expired');
       }
       return claims;
-    } catch (currentErr) {
+    } catch {
       // Try previous keys
       for (const key of this.previousKeys) {
         try {

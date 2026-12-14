@@ -127,7 +127,7 @@ describe('auth and sponsorship on Postgres', () => {
     await expect(otp.verify('08031234567', '908172')).rejects.toMatchObject({ code: 'OTP_EXPIRED' });
 
     const user = await t.prisma.user.create({ data: { phone: '+2348031234567' } });
-    const tokens = new TokenService('s'.repeat(32), new PrismaSessionStore(t.prisma));
+    const tokens = new TokenService('s'.repeat(32), [], new PrismaSessionStore(t.prisma));
     const first = await tokens.issue(user.id, ['TRADER']);
     const second = await tokens.refresh(first.refreshToken, async () => ['TRADER']);
     await expect(tokens.refresh(first.refreshToken, async () => [])).rejects.toMatchObject({ code: 'REFRESH_REUSED' });

@@ -30,6 +30,13 @@ const migrations = (): string[] =>
     .map((d) => readFileSync(new URL(`../prisma/migrations/${d.name}/migration.sql`, import.meta.url), 'utf8'));
 
 /**
+ * Postgres runs a multi-statement query as one transaction, which `CREATE INDEX CONCURRENTLY` refuses. Migrations that
+ * use it are sent one statement at a time, as `prisma migrate deploy` applies them.
+ */
+const queries = (sql: string): string[] =>
+  /\bCONCURRENTLY\b/i.test(sql) ? sql.split(/;[ \t]*$/m).filter((q) => q.replace(/--.*$/gm, '').trim()) : [sql];
+
+/**
  * With TEST_DATABASE_URL set (CI's real-Postgres job) every test DB is a fresh database on that server, migrated with the
  * committed SQL and dropped on close. Without it, PGlite is used (ADR 0004).
  */
@@ -42,7 +49,7 @@ async function startRealPostgres(url: string): Promise<TestDb> {
   u.pathname = `/${name}`;
   const conn = new pg.Client({ connectionString: u.toString() });
   await conn.connect();
-  for (const sql of migrations()) await conn.query(sql);
+  for (const sql of migrations()) for (const query of queries(sql)) await conn.query(query);
   await conn.end();
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: u.toString(), max: 5 }) });
   return {

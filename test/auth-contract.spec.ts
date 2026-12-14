@@ -22,6 +22,7 @@ const PUBLIC_ROUTES = new Set([
   'POST /v1/auth/passkey/login/verify',
   'POST /v1/auth/refresh',
   'GET /v1/evidence/file',
+  'GET /v1/categories',
   'GET /v1/fx/quote',
   'GET /v1/health',
   'GET /v1/health/live',

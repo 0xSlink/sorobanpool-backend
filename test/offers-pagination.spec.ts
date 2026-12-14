@@ -1,5 +1,5 @@
 import { Keypair } from '@stellar/stellar-sdk';
-import { startHarness, type Harness, PHONE_ADMIN } from './harness.js';
+import { startHarness, type Harness } from './harness.js';
 
 let h: Harness;
 beforeAll(async () => { h = await startHarness(); }, 60_000);
@@ -7,6 +7,8 @@ afterAll(async () => { await h.close(); });
 
 describe('GET /offers cursor pagination (#67)', () => {
   const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+  // Each test counts pages, so hide the offers published by the tests before it.
+  beforeEach(async () => { await h.db.prisma.offer.updateMany({ data: { status: 'EXPIRED' } }); });
   let phoneCounter = 2000;
   const newPhone = () => `+234803200${String(phoneCounter++).padStart(4, '0')}`;
 
@@ -20,17 +22,16 @@ describe('GET /offers cursor pagination (#67)', () => {
       address: '123 Test St',
       state: 'Lagos',
       lga: 'Ikeja',
-      categories: ['GRAINS'],
+      categories: ['rice'],
       deliveryAreas: [{ state: 'Lagos' }],
     });
     
-    const admin = await h.login(PHONE_ADMIN);
-    await h.http().post(`/v1/admin/suppliers/${supplier.userId}/decision`).set(auth(admin.token)).send({ approve: true });
+    await h.approveSupplier(supplier.userId);
     
     return { ...supplier, kp };
   }
 
-  async function createAndPublishOffer(token: string, title: string, category = 'GRAINS') {
+  async function createAndPublishOffer(token: string, title: string, category = 'rice') {
     // Mock product images
     const imageIds = [`img-${Date.now()}-1`, `img-${Date.now()}-2`];
     const userId = (await h.http().get('/v1/me').set(auth(token))).body.id;
@@ -219,21 +220,21 @@ describe('GET /offers cursor pagination (#67)', () => {
     const supplier = await setupSupplier();
     
     // Create offers in different categories
-    await createAndPublishOffer(supplier.token, 'Grain Product 1', 'GRAINS');
+    await createAndPublishOffer(supplier.token, 'Grain Product 1', 'rice');
     await new Promise(resolve => setTimeout(resolve, 50));
-    await createAndPublishOffer(supplier.token, 'Grain Product 2', 'GRAINS');
+    await createAndPublishOffer(supplier.token, 'Grain Product 2', 'rice');
     await new Promise(resolve => setTimeout(resolve, 50));
-    await createAndPublishOffer(supplier.token, 'Grain Product 3', 'GRAINS');
+    await createAndPublishOffer(supplier.token, 'Grain Product 3', 'rice');
 
-    const response = await h.http().get('/v1/offers?category=GRAINS&limit=2');
+    const response = await h.http().get('/v1/offers?category=rice&limit=2');
     expect(response.status).toBe(200);
     expect(response.body.length).toBe(2);
-    expect(response.body.every((o: { category: string }) => o.category === 'GRAINS')).toBe(true);
+    expect(response.body.every((o: { category: string }) => o.category === 'rice')).toBe(true);
     
     if (response.headers['x-next-cursor']) {
-      const page2 = await h.http().get(`/v1/offers?category=GRAINS&limit=2&cursor=${response.headers['x-next-cursor']}`);
+      const page2 = await h.http().get(`/v1/offers?category=rice&limit=2&cursor=${response.headers['x-next-cursor']}`);
       expect(page2.status).toBe(200);
-      expect(page2.body.every((o: { category: string }) => o.category === 'GRAINS')).toBe(true);
+      expect(page2.body.every((o: { category: string }) => o.category === 'rice')).toBe(true);
     }
   });
 

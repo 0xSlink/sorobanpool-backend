@@ -385,8 +385,8 @@ describe('OtpService', () => {
         retryAfterSecs: 3600
       });
       
-      // After an hour from the first request, should succeed
-      clock.t = new Date('2026-10-05T11:00:00Z');
+      // Once more than an hour has passed since the first request, should succeed
+      clock.t = new Date('2026-10-05T11:00:01Z');
       await expect(svc.request('08031234567')).resolves.toMatchObject({ phone: '+2348031234567' });
     });
 
@@ -471,13 +471,13 @@ describe('OtpService', () => {
       const clock = { t: new Date('2026-10-05T10:00:00Z') };
       const { svc } = otp(clock, 908172, 100, 5);
       
-      // Make 5 requests over 10 minutes
+      // Make 5 requests over 30 minutes, spaced so the 15-minute limit of 3 is never reached
       for (let i = 0; i < 5; i++) {
         await svc.request('08031234567');
-        clock.t = new Date(clock.t.getTime() + 2 * 60_000); // 2 minutes apart
+        clock.t = new Date(clock.t.getTime() + 6 * 60_000); // 6 minutes apart
       }
       
-      // At 10:10, we've hit the limit
+      // At 10:30, we've hit the hourly limit
       await expect(svc.request('08031234567')).rejects.toMatchObject({ code: 'OTP_RATE_LIMITED' });
       
       // At 11:01 (61 minutes after first request), oldest request is outside window

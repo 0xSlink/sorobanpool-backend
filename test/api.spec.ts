@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Keypair, nativeToScVal, scValToNative } from '@stellar/stellar-sdk';
 import sharp from 'sharp';
 import { startHarness, PHONE_ADMIN, PHONE_ARBITER, type Harness } from './harness.js';
@@ -17,9 +18,9 @@ const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
 let phoneN = 10;
 const newPhone = () => `+23480300000${String(phoneN++).padStart(2, '0')}`;
 
-const offerBody = () => ({
+const offerBody = (images: string[] = []) => ({
   title: 'Mama Gold Rice 50kg', brand: 'Mama Gold', branded: true, description: 'Parboiled long grain rice', unitLabel: '50kg bag', category: 'rice',
-  perishable: false, images: ['a.webp', 'b.webp'], tiersNgn: [{ minUnits: 100, priceNgn: '75000' }, { minUnits: 200, priceNgn: '72000' }, { minUnits: 400, priceNgn: '70000' }],
+  perishable: false, images, tiersNgn: [{ minUnits: 100, priceNgn: '75000' }, { minUnits: 200, priceNgn: '72000' }, { minUnits: 400, priceNgn: '70000' }],
   moq: 100, maxUnits: 500, maxPerMember: 250, leadTimeHours: 72, deliveryAreas: [{ state: 'FCT', lga: 'Abuja Municipal' }], validUntil: new Date(Date.now() + 7 * 86400_000).toISOString(),
 });
 
@@ -46,12 +47,19 @@ async function pendingSupplierApproval() {
   return { supplier, kp, admin, actionId: response.body.actionId as string };
 }
 
+/** Publishing needs two uploaded product photos owned by the supplier. */
+async function productPhotos(ownerId: string): Promise<string[]> {
+  const ids = [randomUUID(), randomUUID()];
+  await h.db.prisma.evidence.createMany({ data: ids.map((id) => ({ id, ownerId, kind: 'PRODUCT', objectKey: `${id}.webp`, sha256: 'a'.repeat(64), mime: 'image/webp' })) });
+  return ids;
+}
+
 async function approvedSupplier() {
   const application = await pendingSupplierApproval();
   await h.http().post(`/v1/admin/actions/${application.actionId}/approve`).set(auth((await secondAdmin()).token)).expect(200);
   const fresh = await h.http().post('/v1/auth/otp/request').send({ phone: (await h.db.prisma.user.findUniqueOrThrow({ where: { id: application.supplier.userId } })).phone });
   const login = await h.http().post('/v1/auth/otp/verify').send({ phone: fresh.body.phone, code: fresh.body.devCode });
-  return { ...application.supplier, kp: application.kp, token: login.body.accessToken as string, adminToken: application.admin.token };
+  return { ...application.supplier, kp: application.kp, token: login.body.accessToken as string, adminToken: application.admin.token, images: await productPhotos(application.supplier.userId) };
 }
 
 describe('auth', () => {
@@ -140,7 +148,7 @@ describe('suppliers and catalog', () => {
     expect(att.signers).toEqual([h.attestor.publicKey()]);
     expect(att.args![2]).toEqual(['Supplier']);
 
-    const created = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody()).expect(201);
+    const created = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody(s.images)).expect(201);
     const pub = await h.http().post(`/v1/offers/${created.body.id}/publish`).set(auth(s.token)).expect(200);
     expect(pub.body.status).toBe('LIVE');
     expect(pub.body.offerHash).toMatch(/^[0-9a-f]{64}$/);
@@ -186,15 +194,14 @@ describe('suppliers and catalog', () => {
     await h.http().post('/v1/suppliers/apply').set(auth(u.token)).send({ businessName: 'New Co', cacNumber: 'RC7654321', address: '1 Road', state: 'FCT', lga: 'Bwari', categories: ['rice'], deliveryAreas: [{ state: 'FCT' }] }).expect(200);
     const login = await h.http().post('/v1/auth/otp/request').send({ phone: (await h.db.prisma.user.findUniqueOrThrow({ where: { id: u.userId } })).phone });
     const token = (await h.http().post('/v1/auth/otp/verify').send({ phone: login.body.phone, code: login.body.devCode })).body.accessToken as string;
-    const o = await h.http().post('/v1/offers').set(auth(token)).send(offerBody()).expect(201);
+    const o = await h.http().post('/v1/offers').set(auth(token)).send(offerBody(await productPhotos(u.userId))).expect(201);
     await h.http().post(`/v1/offers/${o.body.id}/publish`).set(auth(token)).expect(403); // KYB pending
 
     const s = await approvedSupplier();
-    const bad = await h.http().post('/v1/offers').set(auth(s.token)).send({ ...offerBody(), title: 'Cold beer crate', images: ['one.webp'] }).expect(400);
-    expect(JSON.stringify(bad.body)).toMatch(/banned keyword/);
-    expect(JSON.stringify(bad.body)).toMatch(/photos/);
+    const bad = await h.http().post('/v1/offers').set(auth(s.token)).send({ ...offerBody(s.images), title: 'Cold beer crate' }).expect(400);
+    expect(JSON.stringify(bad.body)).toMatch(/regulated goods are excluded/);
 
-    const good = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody()).expect(201);
+    const good = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody(s.images)).expect(201);
     const original = h.s.fx;
     h.s.fx = new StaticFxProvider([1500, 1600]);
     const r = await h.http().post(`/v1/offers/${good.body.id}/publish`).set(auth(s.token)).expect(400);
@@ -208,7 +215,7 @@ describe('suppliers and catalog', () => {
 describe('pools', () => {
   async function livePool() {
     const s = await approvedSupplier();
-    const offer = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody());
+    const offer = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody(s.images));
     await h.http().post(`/v1/offers/${offer.body.id}/publish`).set(auth(s.token));
     const org = await h.login(newPhone());
     const orgKp = Keypair.random();
@@ -481,7 +488,7 @@ describe('commit pre-sign caps', () => {
   it('rejects each contract cap before building a transaction', async () => {
     const s = await approvedSupplier();
     const me = await h.http().get('/v1/me').set(auth(s.token)).expect(200);
-    const offer = await h.http().post('/v1/offers').set(auth(s.token)).send({ ...offerBody(), maxUnits: 1000, maxPerMember: 1000 }).expect(201);
+    const offer = await h.http().post('/v1/offers').set(auth(s.token)).send({ ...offerBody(s.images), maxUnits: 1000, maxPerMember: 1000 }).expect(201);
     await h.http().post(`/v1/offers/${offer.body.id}/publish`).set(auth(s.token)).expect(200);
     const t = await h.login(newPhone());
     await h.bindWallet(t.token, Keypair.random());
@@ -748,14 +755,14 @@ describe('reports: supplier statement and admin risk overview', () => {
   it('keeps indexing when a pool points at an offer that has no USDC tiers', async () => {
     const s = await approvedSupplier();
     const me = await h.http().get('/v1/me').set(auth(s.token));
-    const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody()); // never published: tiersUsdc is empty
+    const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody(s.images)); // never published: tiersUsdc is empty
     await expect(settledPoolFor(me.body.walletAddress, draft.body.id)).resolves.toBeDefined();
   });
 
   it('gives a supplier a statement with gross, fees and net, as JSON and CSV, only for their own pools', async () => {
     const s = await approvedSupplier();
     const me = await h.http().get('/v1/me').set(auth(s.token));
-    const offer = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody());
+    const offer = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody(s.images));
     await h.http().post(`/v1/offers/${offer.body.id}/publish`).set(auth(s.token)).expect(200);
     await settledPoolFor(me.body.walletAddress, offer.body.id);
 
@@ -790,7 +797,7 @@ describe('reports: supplier statement and admin risk overview', () => {
   it('returns indexed dashboard counters for a configurable window and caches results for 60 seconds', async () => {
     const supplier = await approvedSupplier();
     const me = await h.http().get('/v1/me').set(auth(supplier.token)).expect(200);
-    const offer = await h.http().post('/v1/offers').set(auth(supplier.token)).send(offerBody()).expect(201);
+    const offer = await h.http().post('/v1/offers').set(auth(supplier.token)).send(offerBody(supplier.images)).expect(201);
     await h.db.prisma.pool.updateMany({ data: { escrowBalance: '0' } });
     const poolId = await settledPoolFor(me.body.walletAddress, offer.body.id);
     const now = new Date();

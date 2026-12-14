@@ -20,7 +20,7 @@ describe('POST /admin/offers/:id/takedown (#72)', () => {
       address: '123 Test St',
       state: 'Lagos',
       lga: 'Ikeja',
-      categories: ['GRAINS'],
+      categories: ['rice'],
       deliveryAreas: [{ state: 'Lagos' }],
     });
     
@@ -52,7 +52,7 @@ describe('POST /admin/offers/:id/takedown (#72)', () => {
       branded: false,
       description: 'A test product',
       unitLabel: 'kg',
-      category: 'GRAINS',
+      category: 'rice',
       perishable: false,
       images: imageIds,
       tiersNgn: [{ minUnits: 10, priceNgn: '5000' }],

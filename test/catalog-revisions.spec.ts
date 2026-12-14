@@ -20,15 +20,14 @@ describe('offer revision history', () => {
       address: '123 Test St',
       state: 'Lagos',
       lga: 'Ikeja',
-      categories: ['GRAINS'],
+      categories: ['rice'],
       deliveryAreas: [{ state: 'Lagos' }],
     });
     return { ...supplier, kp };
   }
 
   async function approveSupplier(userId: string) {
-    const admin = await h.login(PHONE_ADMIN);
-    await h.http().post(`/v1/admin/suppliers/${userId}/decision`).set(auth(admin.token)).send({ approve: true });
+    await h.approveSupplier(userId);
   }
 
   const createDraftOffer = async (token: string) => {
@@ -38,7 +37,7 @@ describe('offer revision history', () => {
       branded: false,
       description: 'A test product for revision tracking',
       unitLabel: 'kg',
-      category: 'GRAINS',
+      category: 'rice',
       perishable: false,
       images: ['test-image-1', 'test-image-2'],
       tiersNgn: [{ minUnits: 10, priceNgn: '5000' }],
@@ -83,7 +82,7 @@ describe('offer revision history', () => {
       branded: false,
       description: 'An updated test product',
       unitLabel: 'kg',
-      category: 'GRAINS',
+      category: 'rice',
       perishable: false,
       images: ['test-image-1', 'test-image-2'],
       tiersNgn: [{ minUnits: 10, priceNgn: '6000' }],
@@ -199,7 +198,7 @@ describe('offer revision history', () => {
         branded: false,
         description: `Description update ${i + 1}`,
         unitLabel: 'kg',
-        category: 'GRAINS',
+        category: 'rice',
         perishable: false,
         images: ['test-image-1', 'test-image-2'],
         tiersNgn: [{ minUnits: 10, priceNgn: `${5000 + i * 1000}` }],
@@ -244,7 +243,7 @@ describe('offer revision history', () => {
       branded: false,
       description: 'Modified description',
       unitLabel: 'kg',
-      category: 'GRAINS',
+      category: 'rice',
       perishable: false,
       images: ['test-image-1', 'test-image-2'],
       tiersNgn: [{ minUnits: 10, priceNgn: '7000' }],

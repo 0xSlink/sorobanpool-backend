@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { Keypair } from '@stellar/stellar-sdk';
 import { startHarness, PHONE_ADMIN, type Harness } from './harness.js';
 
@@ -7,7 +8,7 @@ afterAll(async () => { await h.close(); });
 
 const auth = (t: string) => ({ Authorization: `Bearer ${t}` });
 let phoneN = 90;
-const newPhone = () => `+23480300000${String(phoneN++).padStart(2, '0')}`;
+const newPhone = () => `+2348030000${String(phoneN++).padStart(3, '0')}`;
 
 const offerBody = (images: string[], validDays: number = 7) => ({
   title: 'Mama Gold Rice 50kg', brand: 'Mama Gold', branded: true, description: 'Parboiled long grain rice', unitLabel: '50kg bag', category: 'rice',
@@ -47,23 +48,10 @@ async function approvedSupplier() {
   return { ...application.supplier, kp: application.kp, token: login.body.accessToken as string, adminToken: application.admin.token };
 }
 
-async function uploadProductImage(token: string, userId: string): Promise<string> {
-  // Create a 1x1 pixel WebP image
-  const signResponse = await h.http().post('/v1/uploads/sign').set(auth(token)).send({
-    kind: 'PRODUCT',
-    mime: 'image/webp',
-    size: 100,
-  }).expect(201);
-  
-  const imageBytes = Buffer.from('UklGRiYAAABXRUJQVlA4IBoAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=', 'base64');
-  
-  // Upload the image
-  const uploadUrl = signResponse.body.uploadUrl.replace('/v1/uploads/put', '');
-  const urlParams = new URLSearchParams(uploadUrl.substring(1));
-  await h.http()
-    .put(`/v1/uploads/put${uploadUrl}`)
-    .send(imageBytes)
-    .expect(200);
+async function uploadProductImage(token: string): Promise<string> {
+  const image = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#a60' } }).webp().toBuffer();
+  const signResponse = await h.http().post('/v1/uploads/sign').set(auth(token)).send({ kind: 'PRODUCT', mime: 'image/webp', size: image.length }).expect(201);
+  await h.http().put(signResponse.body.uploadUrl).set('Content-Type', 'image/webp').send(image).expect(200);
   
   return signResponse.body.evidenceId;
 }
@@ -71,7 +59,7 @@ async function uploadProductImage(token: string, userId: string): Promise<string
 describe('Issue #70: Require at least two product images', () => {
   it('allows drafts with fewer than 2 images', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
     
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1])).expect(201);
     expect(draft.body.status).toBe('DRAFT');
@@ -88,7 +76,7 @@ describe('Issue #70: Require at least two product images', () => {
 
   it('rejects publishing with 1 image', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1])).expect(201);
     
     const pub = await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s.token)).expect(400);
@@ -98,8 +86,8 @@ describe('Issue #70: Require at least two product images', () => {
 
   it('allows publishing with 2 images', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1, img2])).expect(201);
     const pub = await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s.token)).expect(200);
@@ -110,8 +98,8 @@ describe('Issue #70: Require at least two product images', () => {
     const s1 = await approvedSupplier();
     const s2 = await approvedSupplier();
     
-    const img1 = await uploadProductImage(s1.token, s1.userId);
-    const img2 = await uploadProductImage(s2.token, s2.userId); // Different supplier
+    const img1 = await uploadProductImage(s1.token);
+    const img2 = await uploadProductImage(s2.token); // Different supplier
     
     const draft = await h.http().post('/v1/offers').set(auth(s1.token)).send(offerBody([img1, img2])).expect(201);
     const pub = await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s1.token)).expect(400);
@@ -123,8 +111,8 @@ describe('Issue #70: Require at least two product images', () => {
 describe('Issue #69: Enforce 14-day maximum validity', () => {
   it('accepts offers valid for exactly 14 days', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1, img2], 14)).expect(201);
     const pub = await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s.token)).expect(200);
@@ -133,8 +121,8 @@ describe('Issue #69: Enforce 14-day maximum validity', () => {
 
   it('rejects offers valid for more than 14 days', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     
     const response = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1, img2], 15)).expect(400);
     expect(response.body.error).toBe('OFFER_INVALID');
@@ -143,8 +131,8 @@ describe('Issue #69: Enforce 14-day maximum validity', () => {
 
   it('rejects refresh-fx with validUntil beyond 14 days', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1, img2], 7)).expect(201);
     await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s.token)).expect(200);
@@ -174,8 +162,8 @@ describe('Issue #68: ETag and conditional GET', () => {
 
   it('returns ETag header on GET /offers/:id', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1, img2])).expect(201);
     await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s.token)).expect(200);
@@ -186,8 +174,8 @@ describe('Issue #68: ETag and conditional GET', () => {
 
   it('returns 304 when If-None-Match matches on GET /offers/:id', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1, img2])).expect(201);
     await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s.token)).expect(200);
@@ -201,8 +189,8 @@ describe('Issue #68: ETag and conditional GET', () => {
 
   it('returns new ETag when offer changes', async () => {
     const s = await approvedSupplier();
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     
     const draft = await h.http().post('/v1/offers').set(auth(s.token)).send(offerBody([img1, img2])).expect(201);
     await h.http().post(`/v1/offers/${draft.body.id}/publish`).set(auth(s.token)).expect(200);
@@ -228,8 +216,8 @@ describe('Issue #65: Price sanity checks', () => {
     
     // Create a few normal offers first to establish median
     for (let i = 0; i < 3; i++) {
-      const img1 = await uploadProductImage(s.token, s.userId);
-      const img2 = await uploadProductImage(s.token, s.userId);
+      const img1 = await uploadProductImage(s.token);
+      const img2 = await uploadProductImage(s.token);
       const normalOffer = {
         ...offerBody([img1, img2]),
         tiersNgn: [{ minUnits: 100, priceNgn: '70000' }],
@@ -239,8 +227,8 @@ describe('Issue #65: Price sanity checks', () => {
     }
     
     // Now create an outlier (10x the median)
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     const outlierOffer = {
       ...offerBody([img1, img2]),
       tiersNgn: [{ minUnits: 100, priceNgn: '700000' }],
@@ -261,8 +249,8 @@ describe('Issue #65: Price sanity checks', () => {
     
     // Create normal offers
     for (let i = 0; i < 2; i++) {
-      const img1 = await uploadProductImage(s.token, s.userId);
-      const img2 = await uploadProductImage(s.token, s.userId);
+      const img1 = await uploadProductImage(s.token);
+      const img2 = await uploadProductImage(s.token);
       const normalOffer = {
         ...offerBody([img1, img2]),
         tiersNgn: [{ minUnits: 100, priceNgn: '50000' }],
@@ -272,8 +260,8 @@ describe('Issue #65: Price sanity checks', () => {
     }
     
     // Outlier should still publish successfully
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     const outlierOffer = {
       ...offerBody([img1, img2]),
       tiersNgn: [{ minUnits: 100, priceNgn: '500000' }], // 10x higher
@@ -290,8 +278,8 @@ describe('Issue #65: Price sanity checks', () => {
     const s = await approvedSupplier();
     
     // Create normal offer
-    const img1 = await uploadProductImage(s.token, s.userId);
-    const img2 = await uploadProductImage(s.token, s.userId);
+    const img1 = await uploadProductImage(s.token);
+    const img2 = await uploadProductImage(s.token);
     const normalOffer = {
       ...offerBody([img1, img2]),
       tiersNgn: [{ minUnits: 100, priceNgn: '60000' }],
@@ -300,8 +288,8 @@ describe('Issue #65: Price sanity checks', () => {
     await h.http().post(`/v1/offers/${normalDraft.body.id}/publish`).set(auth(s.token)).expect(200);
     
     // Create outlier
-    const img3 = await uploadProductImage(s.token, s.userId);
-    const img4 = await uploadProductImage(s.token, s.userId);
+    const img3 = await uploadProductImage(s.token);
+    const img4 = await uploadProductImage(s.token);
     const outlierOffer = {
       ...offerBody([img3, img4]),
       tiersNgn: [{ minUnits: 100, priceNgn: '600000' }],

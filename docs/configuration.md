@@ -23,6 +23,7 @@ variable must be set for every role even if that role does not read it.
 | `S3_ACCESS_KEY_REF` | **required** | **secret ref** | all | Secret reference for the S3 access key id. |
 | `S3_SECRET_KEY_REF` | **required** | **secret ref** | all | Secret reference for the S3 secret access key. |
 | `JWT_SECRET` | **required** | **secret** | all | Signs access tokens and upload/evidence URLs. At least 32 characters. |
+| `JWT_SECRET_PREVIOUS` | `""` | **secret** | all | Comma-separated retired values of JWT_SECRET, still accepted when verifying access tokens during a rotation. |
 | `JWT_REFRESH_SECRET` | **required** | **secret** | reserved | Refresh-token secret. At least 32 characters; refresh tokens are opaque session rows today. |
 | `OTP_HMAC_SECRET` | **required** | **secret** | all | HMAC key for stored OTP codes. At least 32 characters. |
 | `ENCRYPTION_KEY_ID` | **required** | **secret ref** | all | Secret reference for the AES-256-GCM key (base64 of 32 bytes) that seals PII at rest. |
@@ -52,6 +53,7 @@ variable must be set for every role even if that role does not read it.
 | `INDEXER_EMBEDDED` | `false` | no | api | Run the indexer inside the api process (single-process dev setups). |
 | `METRICS_TOKEN` | optional | **secret** | api | Bearer token for /v1/metrics; at least 16 characters. Required to scrape in production. |
 | `RATE_LIMIT_PER_MIN` | `300` | no | api | Requests per minute per client. |
+| `RATE_LIMIT_AUTH_PER_MIN` | `20` | no | api | Stricter per-minute request limit for authentication routes. |
 | `SPONSOR_MIN_XLM` | `100` | no | worker | Fallback alert floor: used when there are no sponsored transactions to measure a spend rate from. |
 | `SPONSOR_MIN_RUNWAY_DAYS` | `7` | no | worker | The maintenance job alerts when the sponsor balance covers fewer days than this at the recent average spend. |
 | `KEEPER_EMBEDDED` | `false` | no | api | Run the keeper and maintenance jobs inside the api process (single-process dev setups). |

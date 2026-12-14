@@ -80,6 +80,8 @@ export interface Harness {
   attestor: Keypair; close(): Promise<void>;
   login(phone: string): Promise<{ token: string; userId: string; refreshToken: string; roles: string[] }>;
   bindWallet(token: string, kp: Keypair): Promise<void>;
+  /** Approves a supplier application. Approval takes two admins: one requests, another confirms. */
+  approveSupplier(userId: string): Promise<void>;
 }
 
 export async function startHarness(
@@ -91,7 +93,9 @@ export async function startHarness(
     DATABASE_URL: 'postgresql://x', REDIS_URL: 'redis://x', S3_ENDPOINT: 'http://x', S3_BUCKET_PUBLIC: 'p', S3_BUCKET_EVIDENCE: 'e', S3_ACCESS_KEY_REF: 'a', S3_SECRET_KEY_REF: 'b',
     JWT_SECRET: 'j'.repeat(32), JWT_REFRESH_SECRET: 'r'.repeat(32), OTP_HMAC_SECRET: 'o'.repeat(32), ENCRYPTION_KEY_ID: 'literal:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=', RPC_URL: 'http://rpc', HORIZON_URL: 'http://h',
     NETWORK_PASSPHRASE: Networks.TESTNET, SPONSOR_SECRET_REF: 'literal:x', ATTESTOR_SECRET_REF: 'literal:x', WEBAUTHN_RP_ID: 'localhost', WEBAUTHN_ORIGIN: 'http://localhost:3001',
-    PUBLIC_APP_URL: 'http://localhost:3001', OTP_DEV_ECHO: 'true', BOOTSTRAP_ADMIN_PHONES: PHONE_ADMIN, BOOTSTRAP_ARBITER_PHONES: PHONE_ARBITER, FX_STATIC: '1500,1505', RATE_LIMIT_PER_MIN: '1000000', ...over,
+    PUBLIC_APP_URL: 'http://localhost:3001', OTP_DEV_ECHO: 'true', BOOTSTRAP_ADMIN_PHONES: PHONE_ADMIN, BOOTSTRAP_ARBITER_PHONES: PHONE_ARBITER, FX_STATIC: '1500,1505', RATE_LIMIT_PER_MIN: '1000000', RATE_LIMIT_AUTH_PER_MIN: '1000000',
+    // Tests sign the same phone in back to back; the resend cooldown itself is covered in auth.spec.
+    OTP_RESEND_COOLDOWN_SECONDS: '0', ...over,
   } as NodeJS.ProcessEnv);
   const chain = new FakeChain();
   const attestor = Keypair.random();
@@ -105,7 +109,7 @@ export async function startHarness(
   const http = () => request(app.getHttpServer());
   let n = 0;
   const sessions = new Map<string, { token: string; userId: string; refreshToken: string; roles: string[] }>();
-  return {
+  const harness: Harness = {
     db, s, chain, app, http, attestor,
     close: async () => { await app.close(); await db.close(); },
     async login(phone) {
@@ -130,7 +134,17 @@ export async function startHarness(
       const r = await http().post('/v1/wallets').set('Authorization', `Bearer ${token}`).send({ address: kp.publicKey(), signature: sig });
       if (r.status !== 200) throw new Error(`bind failed: ${r.status} ${JSON.stringify(r.body)}`);
     },
+    async approveSupplier(userId) {
+      const first = await harness.login(PHONE_ADMIN);
+      const requested = await http().post(`/v1/admin/suppliers/${userId}/decision`).set('Authorization', `Bearer ${first.token}`).send({ approve: true });
+      if (requested.status !== 200) throw new Error(`supplier decision failed: ${requested.status} ${JSON.stringify(requested.body)}`);
+      const second = await harness.login(`+23480399${String(10000 + n).slice(-5)}`);
+      await db.prisma.userRole.create({ data: { userId: second.userId, role: 'ADMIN' } });
+      const confirmed = await http().post(`/v1/admin/actions/${requested.body.actionId}/approve`).set('Authorization', `Bearer ${second.token}`);
+      if (confirmed.status !== 200) throw new Error(`supplier approval failed: ${confirmed.status} ${JSON.stringify(confirmed.body)}`);
+    },
   };
+  return harness;
 }
 
 export { devInbox };

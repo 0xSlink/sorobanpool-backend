@@ -1567,6 +1567,38 @@
             "description": "Rate limited"
           }
         }
+      },
+      "patch": {
+        "operationId": "PasskeyController.rename",
+        "tags": [
+          "Passkey"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
       }
     },
     "/v1/auth/passkey/login/options": {
@@ -1770,6 +1802,26 @@
         "x-roles": [
           "SUPPLIER"
         ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/categories": {
+      "get": {
+        "operationId": "CatalogController.listCategories",
+        "tags": [
+          "Catalog"
+        ],
+        "security": [],
         "responses": {
           "200": {
             "description": "Success"
@@ -2517,6 +2569,44 @@
         ],
         "x-roles": [
           "SUPPLIER"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Validation error"
+          },
+          "429": {
+            "description": "Rate limited"
+          }
+        }
+      }
+    },
+    "/v1/offers/{id}/revisions": {
+      "get": {
+        "operationId": "CatalogController.getRevisions",
+        "tags": [
+          "Catalog"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-roles": [
+          "SUPPLIER",
+          "ADMIN"
         ],
         "responses": {
           "200": {
