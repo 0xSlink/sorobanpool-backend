@@ -1,11 +1,12 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { DEFAULT_INDEXER_LAG_ALERT_LEDGERS } from '../config/env.js';
-import { checkReadiness, HealthController, indexerSignal, READY_CHECK_TIMEOUT_MS, type ReadinessDeps } from './health.controller.js';
+import { checkReadiness, HealthController, indexerSignal, READY_CHECK_TIMEOUT_MS, readinessDeps, type ReadinessDeps } from './health.controller.js';
 
 const healthy = (): ReadinessDeps => ({
   database: async () => [{ '?column?': 1 }],
   latestLedger: async () => 1_000,
   indexerCursor: async () => 995,
+  redis: async () => 'PONG',
 });
 const boom = (msg: string) => async () => { throw new Error(msg); };
 
@@ -19,6 +20,7 @@ describe('HealthController', () => {
     const body = await c.check();
     expect(body.status).toBe('ok');
     expect(body.indexer).toBe('skipped');
+    expect(body.redis).toBe('ok');
     expect(c.live()).toEqual({ status: 'ok' });
   });
 
@@ -26,12 +28,19 @@ describe('HealthController', () => {
     const c = new HealthController({ env: { INDEXER_LAG_ALERT_LEDGERS: DEFAULT_INDEXER_LAG_ALERT_LEDGERS } } as never, lagging());
     expect(await c.check()).toMatchObject({ status: 'ok', indexer: 'degraded' });
   });
+
+  it('reports the redis failure reason on /health and still answers ok', async () => {
+    const c = new HealthController({ env: { INDEXER_LAG_ALERT_LEDGERS: DEFAULT_INDEXER_LAG_ALERT_LEDGERS } } as never, {
+      ...healthy(), redis: boom('connect ECONNREFUSED 127.0.0.1:6379'),
+    });
+    expect(await c.check()).toMatchObject({ status: 'ok', redis: 'connect ECONNREFUSED 127.0.0.1:6379' });
+  });
 });
 
 // #144: readiness lists each failing dependency, tested with each one failing in turn.
 describe('checkReadiness', () => {
   it('is ready when every dependency is healthy', async () => {
-    expect(await checkReadiness(healthy())).toEqual({ ready: true, failing: [], checks: { database: 'ok', rpc: 'ok', indexer: 'ok' } });
+    expect(await checkReadiness(healthy())).toEqual({ ready: true, failing: [], checks: { database: 'ok', rpc: 'ok', indexer: 'ok', redis: 'ok' } });
   });
 
   it.each([
@@ -43,6 +52,19 @@ describe('checkReadiness', () => {
     expect(r.ready).toBe(false);
     expect(r.failing).toEqual([name]);
     expect(r.checks[name]).toBe(why);
+  });
+
+  it('reports redis as ok when PING succeeds', async () => {
+    const r = await checkReadiness(healthy());
+    expect(r.checks.redis).toBe('ok');
+    expect(r.failing).not.toContain('redis');
+  });
+
+  it('reports the redis failure reason but stays ready, so a Redis outage does not take the API out of rotation', async () => {
+    const r = await checkReadiness({ ...healthy(), redis: boom('connect ECONNREFUSED 127.0.0.1:6379') });
+    expect(r.ready).toBe(true);
+    expect(r.failing).toEqual([]);
+    expect(r.checks.redis).toBe('connect ECONNREFUSED 127.0.0.1:6379');
   });
 
   it('fails the indexer when it lags beyond the alert threshold', async () => {
@@ -72,7 +94,7 @@ describe('checkReadiness', () => {
 
   it('answers 503 with the failing dependencies from /health/ready', async () => {
     const s = { env: { INDEXER_LAG_ALERT_LEDGERS: DEFAULT_INDEXER_LAG_ALERT_LEDGERS }, prisma: { $queryRaw: boom('db down'), indexerCursor: { findUnique: async () => null } }, chain: { latestLedger: async () => 1 } };
-    const err = await new HealthController(s as never).ready().catch((e: unknown) => e);
+    const err = await new HealthController(s as never, { ...readinessDeps(s as never), redis: async () => 'PONG' }).ready().catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect((err as ServiceUnavailableException).getResponse()).toMatchObject({ error: 'NOT_READY', failing: ['database'] });
   });
