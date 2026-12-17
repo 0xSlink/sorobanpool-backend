@@ -2,6 +2,7 @@ import { Controller, Get, Inject, Optional, ServiceUnavailableException } from '
 import { Public } from '../app/http.js';
 import { SERVICES, type Services } from '../app/services.js';
 import { DEFAULT_INDEXER_LAG_ALERT_LEDGERS } from '../config/env.js';
+import { pingRedis } from './redis.js';
 
 /** Upper bound for each readiness probe, so a hung dependency fails the check instead of hanging the probe. */
 export const READY_CHECK_TIMEOUT_MS = 2_000;
@@ -9,18 +10,20 @@ export const READY_CHECK_TIMEOUT_MS = 2_000;
 /** Injection token for tests that need to simulate a lagging indexer without a database or RPC. */
 export const READINESS_DEPS = Symbol('READINESS_DEPS');
 
-/** What readiness depends on. Redis is not listed: no request path uses it yet. */
+/** What readiness depends on. Redis is probed and reported, but only database, rpc and indexer gate readiness. */
 export interface ReadinessDeps {
   database(): Promise<unknown>;
   latestLedger(): Promise<number>;
   /** Last ledger the indexer has processed, or undefined before its first run. */
   indexerCursor(): Promise<number | undefined>;
+  /** PING the Redis server. Resolves on success, rejects with the failure reason. */
+  redis(): Promise<unknown>;
 }
 
 export interface Readiness {
   ready: boolean;
   /** `ok`, `skipped`, or the reason the check failed. */
-  checks: { database: string; rpc: string; indexer: string };
+  checks: { database: string; rpc: string; indexer: string; redis: string };
   failing: string[];
 }
 
@@ -73,24 +76,30 @@ export async function checkReadiness(
   timeoutMs = READY_CHECK_TIMEOUT_MS,
   lagAlertLedgers = DEFAULT_INDEXER_LAG_ALERT_LEDGERS,
 ): Promise<Readiness> {
-  const [db, ledger, cursor] = await Promise.allSettled([
+  const [db, ledger, cursor, redis] = await Promise.allSettled([
     within(deps.database(), timeoutMs),
     within(deps.latestLedger(), timeoutMs),
     within(deps.indexerCursor(), timeoutMs),
+    within(deps.redis(), timeoutMs),
   ]);
   const checks: Readiness['checks'] = {
     database: db.status === 'fulfilled' ? 'ok' : reason(db.reason),
     rpc: ledger.status === 'fulfilled' ? 'ok' : reason(ledger.reason),
     indexer: signalFrom(ledger, cursor, lagAlertLedgers).detail,
+    redis: redis.status === 'fulfilled' ? 'ok' : reason(redis.reason),
   };
-  const failing = Object.entries(checks).filter(([, v]) => v !== 'ok' && v !== 'skipped').map(([k]) => k);
-  return { ready: failing.length === 0, checks, failing };
+  // Redis is reported but deliberately not gating: no request path uses it yet, so a Redis outage must not take
+  // the API out of rotation. Add 'redis' to this list once a request path depends on it.
+  const gating = ['database', 'rpc', 'indexer'] as const;
+  const failing = gating.filter((k) => checks[k] !== 'ok' && checks[k] !== 'skipped');
+  return { ready: failing.length === 0, checks, failing: [...failing] };
 }
 
 export const readinessDeps = (s: Services): ReadinessDeps => ({
   database: () => s.prisma.$queryRaw`SELECT 1`,
   latestLedger: () => s.chain.latestLedger(),
   indexerCursor: async () => (await s.prisma.indexerCursor.findUnique({ where: { id: 'main' } }))?.lastLedger,
+  redis: () => pingRedis(s.env.REDIS_URL),
 });
 
 @Controller('health')
@@ -104,11 +113,14 @@ export class HealthController {
     return this.overrideDeps ?? readinessDeps(this.s);
   }
 
-  /** Kept for existing probes and dashboards, plus the indexer lag signal from #85. Always answers 200. */
+  /** Kept for existing probes and dashboards, plus the indexer lag signal from #85 and the Redis status. Always answers 200. */
   @Public() @Get()
-  async check(): Promise<{ status: 'ok'; role: string; indexer: IndexerHealth }> {
-    const indexer = await indexerSignal(this.deps, this.s.env.INDEXER_LAG_ALERT_LEDGERS);
-    return { status: 'ok', role: process.env.ROLE ?? 'api', indexer: indexer.status };
+  async check(): Promise<{ status: 'ok'; role: string; indexer: IndexerHealth; redis: string }> {
+    const [indexer, redis] = await Promise.all([
+      indexerSignal(this.deps, this.s.env.INDEXER_LAG_ALERT_LEDGERS),
+      within(this.deps.redis(), READY_CHECK_TIMEOUT_MS).then(() => 'ok', reason),
+    ]);
+    return { status: 'ok', role: process.env.ROLE ?? 'api', indexer: indexer.status, redis };
   }
 
   /** Liveness: the process is up and serving. Never touches a dependency, so an outage cannot cause restart loops. */
@@ -117,7 +129,7 @@ export class HealthController {
     return { status: 'ok' };
   }
 
-  /** Readiness: 200 when the database, RPC and indexer are healthy, otherwise 503 naming the failing ones. */
+  /** Readiness: 200 when the database, RPC and indexer are healthy, otherwise 503 naming the failing ones. Redis is reported only. */
   @Public() @Get('ready')
   async ready(): Promise<{ status: 'ready'; checks: Readiness['checks'] }> {
     const r = await checkReadiness(this.deps, READY_CHECK_TIMEOUT_MS, this.s.env.INDEXER_LAG_ALERT_LEDGERS);

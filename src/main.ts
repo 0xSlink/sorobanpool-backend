@@ -10,6 +10,7 @@ import { loadDeployments } from './chain/deployments.js';
 import { loadEnv } from './config/env.js';
 import { createPrisma } from './persistence/prisma-stores.js';
 import { installShutdown } from './app/shutdown.js';
+import { closeRedis } from './health/redis.js';
 import { Metrics } from './observability/metrics.js';
 import { startFxRefresh, startIndexer, startKeeper, startMaintenance, startNotifier, startTtlKeeper, type Runner } from './workers/runners.js';
 import { initializeTracing, instrumentRpcServer } from './observability/tracing.js';
@@ -40,14 +41,14 @@ async function bootstrap(): Promise<void> {
   }
   const disconnect = () => prisma.$disconnect();
   if (env.ROLE !== 'api') {
-    installShutdown({ runners, disconnect, shutdownTracing: tracing?.shutdown });
+    installShutdown({ runners, disconnect, closeRedis, shutdownTracing: tracing?.shutdown });
     return;
   }
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(services, metrics));
   configureHttp(app, env, { tracer: tracing?.tracer });
-  // SIGTERM: stop accepting requests and drain in-flight ones, stop schedulers, then close the database (#145).
-  installShutdown({ closeHttp: () => app.close(), runners, disconnect, shutdownTracing: tracing?.shutdown });
+  // SIGTERM: stop accepting requests and drain in-flight ones, stop schedulers, then close the database and Redis (#145).
+  installShutdown({ closeHttp: () => app.close(), runners, disconnect, closeRedis, shutdownTracing: tracing?.shutdown });
   await app.listen(env.PORT);
   console.log(`api listening on :${env.PORT}`);
 }
