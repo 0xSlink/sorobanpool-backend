@@ -1,6 +1,7 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Header, HttpCode, Inject, NotFoundException, Param, Post, Put, Query, StreamableFile, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, ServiceUnavailableException, Controller, ForbiddenException, Get, Header, HttpCode, Inject, NotFoundException, Param, Post, Put, Query, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { z } from 'zod';
 import { canReadEvidence, evidenceHash, KYB_ALLOWED_MIME, KYB_DOCUMENT_KINDS, signUrl, THUMB_WIDTHS, thumbKey, toPublicThumbnail, validateUpload, verifySignedUrl } from '../evidence/evidence.js';
+import type { ScanVerdict } from '../evidence/malware-scan.js';
 import { type AuthedUser, CurrentUser, parse, Public } from './http.js';
 import { SERVICES, type Services } from './services.js';
 
@@ -35,6 +36,16 @@ export class UploadsController {
     return { evidenceId: row.id, objectKey, uploadUrl: signed.url, expires: signed.expires };
   }
 
+  private async scanOrReject(bytes: Uint8Array): Promise<void> {
+    let verdict: ScanVerdict;
+    try {
+      verdict = await this.s.scanner.scan(bytes);
+    } catch {
+      throw new ServiceUnavailableException({ error: 'SCAN_UNAVAILABLE', message: 'The upload could not be checked. Try again shortly.' });
+    }
+    if (verdict === 'infected') throw new BadRequestException({ error: 'UPLOAD_INFECTED', message: 'This file was rejected by the malware scan.' });
+  }
+
   /** Step 2: raw bytes to the signed URL. Public routes authenticate by signature only. */
   @Public() @Put('uploads/put') @HttpCode(200)
   async put(@Query() q: Record<string, string>, @Body() bytes: Buffer) {
@@ -46,6 +57,8 @@ export class UploadsController {
     if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new BadRequestException('empty body');
     const problem = validateUpload(row.mime, bytes.length);
     if (problem) throw new BadRequestException({ error: 'UPLOAD_INVALID', message: problem });
+    // Nothing is stored until the scanner says clean (#41). A scanner outage fails closed.
+    await this.scanOrReject(bytes);
     // Public product photos are re-encoded as small WebP with metadata stripped (no EXIF location).
     const isPublic = row.kind === 'PRODUCT';
     let stored: Uint8Array = bytes;

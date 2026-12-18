@@ -66,6 +66,10 @@ export const envSchema = z.object({
   SPONSOR_MIN_RUNWAY_DAYS: z.coerce.number().positive().default(7),
   KEEPER_EMBEDDED: bool.default(false),
   OBJECT_STORE: z.enum(['local', 's3']).default('local'),
+  /** Uploads are scanned before they are stored. `disabled` is refused in production (#41). */
+  MALWARE_SCANNER: z.enum(['clamav', 'disabled']).default('disabled'),
+  CLAMAV_HOST: z.string().default('127.0.0.1'),
+  CLAMAV_PORT: z.coerce.number().int().positive().default(3310),
   S3_REGION: z.string().default('auto'),
   EVIDENCE_DIR: z.string().default('.evidence'),
   /** Comma separated NGN-per-USD rates used by the static FX provider (testnet/dev). */
