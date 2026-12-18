@@ -315,6 +315,18 @@ export function startMaintenance(s: Services, intervalMs = 300_000): Runner {
   }, { reporter: s.reporter });
 }
 
+/**
+ * Daily (#40): compares every pool, final ones included, with the contracts. The read model can drift from on-chain
+ * escrow totals through bugs or missed events, so each mismatch is logged as an ALERT with the pool id and both values.
+ */
+export function startDailyReconcile(s: Services, intervalMs = 86_400_000): Runner {
+  return every('reconcile-daily', intervalMs, async () => {
+    const bad = await reconcilePools(s.prisma, s.chain as never, A.poolOnly, 1_000_000, true);
+    console.log(`[reconcile-daily] checked pools, mismatches=${bad.length}`);
+    for (const m of bad) console.error(`[reconcile-daily] ALERT pool ${m.poolId} ${m.field}: db=${m.db} chain=${m.chain}`);
+  }, { reporter: s.reporter });
+}
+
 /** Every minute: `fx-refresh` (brief 7.7). Alerts while sources diverge, because offer publishing is blocked then. */
 export function startFxRefresh(s: Services, intervalMs = 60_000): Runner {
   return every('fx-refresh', intervalMs, async () => {
