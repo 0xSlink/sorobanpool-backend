@@ -14,6 +14,7 @@ import { MockAnchor, type AnchorProvider } from '../anchor/anchor.js';
 import { createReporter, type ErrorReporter } from '../observability/errors.js';
 import { PoolPreviewCache } from '../pools/preview-cache.js';
 import { LocalObjectStore, S3ObjectStore, type ObjectStore } from '../evidence/store.js';
+import { ClamAvScanner, DisabledScanner, type MalwareScanner } from '../evidence/malware-scan.js';
 import { PrismaOtpStore, PrismaSessionStore, PrismaUsageStore } from '../persistence/prisma-stores.js';
 import { PiiCipher } from '../common/pii.js';
 import { createVerificationProvider, type VerificationProvider } from '../verification/provider.js';
@@ -68,6 +69,8 @@ export interface Services {
   /** AES-256-GCM for personal data at rest. */
   pii: PiiCipher;
   store: ObjectStore;
+  /** Malware gate for every upload before it is stored (#41). */
+  scanner: MalwareScanner;
   /** Shared by the public preview route and the indexer so applied events can evict stale pages. */
   previewCache: PoolPreviewCache;
   /** Undefined on mainnet/production: naira rails need a licensed anchor (brief section 17) and there is none yet. */
@@ -84,10 +87,17 @@ export interface BuildOverrides {
   attestor?: Keypair;
   otpRandom?: () => number;
   store?: ObjectStore;
+  scanner?: MalwareScanner;
   kyc?: VerificationProvider;
   tracer?: Tracer;
   /** Fired for each attestation that trips the spike alert (#130); the API counts it in /metrics. */
   onAttestorSpike?: () => void;
+}
+
+function createScanner(env: Env): MalwareScanner {
+  if (env.MALWARE_SCANNER === 'clamav') return new ClamAvScanner(env.CLAMAV_HOST, env.CLAMAV_PORT);
+  if (env.NODE_ENV === 'production') throw new Error('MALWARE_SCANNER must be clamav in production: uploads cannot be stored unscanned');
+  return new DisabledScanner();
 }
 
 export function buildServices(env: Env, prisma: PrismaClient, deployments: Deployments, o: BuildOverrides = {}): Services {
@@ -105,6 +115,7 @@ export function buildServices(env: Env, prisma: PrismaClient, deployments: Deplo
     sms,
     reporter: o.reporter ?? createReporter(env.SENTRY_DSN, env.NODE_ENV),
     env, prisma, deployments, chain, attestor, now,
+    scanner: o.scanner ?? createScanner(env),
     store: o.store ?? (env.OBJECT_STORE === 's3'
       ? new S3ObjectStore({
         endpoint: env.S3_ENDPOINT, region: env.S3_REGION, accessKeyId: resolveSecret(env.S3_ACCESS_KEY_REF, env.NODE_ENV), secretAccessKey: resolveSecret(env.S3_SECRET_KEY_REF, env.NODE_ENV),
