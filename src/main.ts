@@ -12,7 +12,7 @@ import { createPrisma } from './persistence/prisma-stores.js';
 import { installShutdown } from './app/shutdown.js';
 import { closeRedis } from './health/redis.js';
 import { Metrics } from './observability/metrics.js';
-import { startFxRefresh, startIndexer, startKeeper, startMaintenance, startNotifier, startTtlKeeper, type Runner } from './workers/runners.js';
+import { startDailyReconcile, startFxRefresh, startIndexer, startKeeper, startMaintenance, startNotifier, startTtlKeeper, type Runner } from './workers/runners.js';
 import { initializeTracing, instrumentRpcServer } from './observability/tracing.js';
 
 /** Loads `.env` for local development (Node's built-in parser). Shell variables win; production injects env directly. */
@@ -36,7 +36,7 @@ async function bootstrap(): Promise<void> {
     console.log('indexer started');
   }
   if (env.ROLE === 'worker' || env.KEEPER_EMBEDDED) {
-    runners.push(startKeeper(services), startTtlKeeper(services), startMaintenance(services), startNotifier(services), startFxRefresh(services));
+    runners.push(startKeeper(services), startTtlKeeper(services), startMaintenance(services), startNotifier(services), startFxRefresh(services), startDailyReconcile(services));
     console.log('keeper started');
   }
   const disconnect = () => prisma.$disconnect();

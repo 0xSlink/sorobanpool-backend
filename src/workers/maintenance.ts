@@ -139,14 +139,16 @@ export const FINAL_POOL_STATES: string[] = ['Settled', 'Expired', 'Failed', 'Can
 /**
  * Compares the indexed read model with the contracts for pools that are still live. The chain is the source of truth,
  * so any difference means the indexer missed or misapplied an event. `limit` bounds RPC calls per run.
+ * `includeFinal` also checks settled, expired, failed and cancelled pools (used by the daily escrow reconciliation, #40).
  */
 export async function reconcilePools(
   prisma: Pick<PrismaClient, 'pool'>,
   chain: { view<T>(name: 'group_buy', fn: string, args: never[]): Promise<T> } | { view: (name: never, fn: string, args: never) => Promise<unknown> },
   poolArg: (id: bigint) => unknown[],
   limit = 50,
+  includeFinal = false,
 ): Promise<PoolMismatch[]> {
-  const rows = await prisma.pool.findMany({ where: { state: { notIn: FINAL_POOL_STATES } }, orderBy: { id: 'asc' }, take: limit });
+  const rows = await prisma.pool.findMany({ where: includeFinal ? {} : { state: { notIn: FINAL_POOL_STATES } }, orderBy: { id: 'asc' }, take: limit });
   const out: PoolMismatch[] = [];
   for (const p of rows) {
     const c = await (chain as { view: (n: string, f: string, a: unknown[]) => Promise<Record<string, unknown>> }).view('group_buy', 'pool', poolArg(p.id));
