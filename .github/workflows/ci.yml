@@ -17,6 +17,15 @@ jobs:
       - run: pnpm exec tsc --noEmit
       - run: pnpm build
       - run: pnpm test:cov   # tests plus per-module coverage floors (vitest.config.ts)
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm licenses:check
   contract-artifacts:
     # Fails when the vendored contract artefacts drift from the ref pinned in contracts.ref (#157).
     runs-on: ubuntu-latest
@@ -29,12 +38,17 @@ jobs:
       - uses: actions/checkout@v7
       - run: docker build -t sorobanpool-backend .
   real-postgres:
-    # The default suite runs on PGlite (ADR 0004). This job repeats it on a real PostgreSQL 16 server, which also proves the
-    # committed migrations apply cleanly there.
+    # The default suite runs on PGlite (ADR 0004). This job repeats it on real PostgreSQL servers, which also proves the
+    # committed migrations apply cleanly there. Matrix covers the current and next major versions.
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 17]
+    name: real-postgres (pg${{ matrix.postgres }})
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env: { POSTGRES_PASSWORD: postgres }
         ports: ['5432:5432']
         options: >-
@@ -48,3 +62,25 @@ jobs:
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
+  integration:
+    # Opt-in integration suite against real service containers (MinIO + Redis). See docs/integration-tests.md.
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+      minio:
+        image: bitnami/minio:latest
+        env: { MINIO_ROOT_USER: minioadmin, MINIO_ROOT_PASSWORD: minioadmin }
+        ports: ['9000:9000']
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/minio/health/live || exit 1" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:integration

@@ -29,26 +29,10 @@ Defaults match `docker-compose.yml`: MinIO at `http://127.0.0.1:9000` with `mini
 
 The issue asks for Testcontainers. It is not a dependency of this repo yet, so the suite reads endpoints from the environment instead: it works the same against `docker compose`, CI service containers, or Testcontainers. Moving to Testcontainers later means adding `testcontainers` as a devDependency and starting the two containers in a `globalSetup` that sets the variables above.
 
-## Optional CI job
+## CI
 
-Not enabled by default. To run the suite in GitHub Actions, add a job like:
+CI runs this suite in the `integration` job (`.github/workflows/ci.yml`) using
+service containers (Redis 7 + MinIO). The job is part of the default CI workflow.
 
-```yaml
-  integration:
-    runs-on: ubuntu-latest
-    services:
-      redis:
-        image: redis:7
-        ports: ['6379:6379']
-      minio:
-        image: bitnami/minio:latest   # the official minio/minio image needs a `server` command, which services cannot pass
-        env: { MINIO_ROOT_USER: minioadmin, MINIO_ROOT_PASSWORD: minioadmin }
-        ports: ['9000:9000']
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with: { node-version: 24, cache: pnpm }
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test:integration
-```
+The default `node`/PGlite tests remain unchanged; real-Postgres compatibility is
+covered separately by the `real-postgres` matrix (current and next major).
