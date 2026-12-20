@@ -4,6 +4,14 @@ export const DISPUTE_RATE_ALERT = 0.08; // dispute rate over 7 days
 export const PAIR_MIN_POOLS = 3; // a pair needs at least this many pools to be worth flagging
 export const PAIR_SHARE_ALERT = 0.6; // share of one organizer's pools that go to a single supplier
 
+/**
+ * Address reuse thresholds (#301).
+ * ADDRESS_REUSE_MIN_POOLS: a pairing must appear in at least this many pools to be worth flagging.
+ * ADDRESS_REUSE_SHARE_ALERT: fraction of one address's pools that share a counterpart address.
+ */
+export const ADDRESS_REUSE_MIN_POOLS = 3;
+export const ADDRESS_REUSE_SHARE_ALERT = 0.6;
+
 export interface PoolFact {
   id: string;
   state: string;
@@ -30,9 +38,33 @@ export interface DisputeFact {
 }
 
 export interface Flag {
-  kind: 'FAILURE_RATE' | 'DISPUTE_RATE' | 'PAIR_CONCENTRATION';
+  kind: 'FAILURE_RATE' | 'DISPUTE_RATE' | 'PAIR_CONCENTRATION' | 'ADDRESS_REUSE';
   message: string;
   subject?: string;
+}
+
+/**
+ * Input for the address-reuse detector (#301). Each entry represents one pool's on-chain addresses.
+ * Using raw addresses (not userId) mirrors how wash trading would appear on-chain.
+ */
+export interface AddressReuseFact {
+  poolId: string;
+  organizerAddress: string;
+  memberAddress: string;
+}
+
+/**
+ * A tight organizer+member pairing that appears across many pools.
+ * - `pools`: number of pools this pair appears in together.
+ * - `shareOfOrganizer`: fraction of all pools the organizer participated in that contain this member.
+ * - `shareOfMember`: fraction of all pools the member participated in that contain this organizer.
+ */
+export interface AddressReusePairing {
+  organizerAddress: string;
+  memberAddress: string;
+  pools: number;
+  shareOfOrganizer: number;
+  shareOfMember: number;
 }
 
 export interface RiskOverview {
@@ -44,6 +76,8 @@ export interface RiskOverview {
   bySupplier: { supplier: string; pools: number; disputes: number; disputeRate: number }[];
   pairs: { organizer: string; supplier: string; pools: number; shareOfOrganizer: number; volume: bigint }[];
   flags: Flag[];
+  /** Rapid organizer+member address pairings that meet the reuse threshold (#301). */
+  addressReusePairings: AddressReusePairing[];
 }
 
 export type RiskSlice = 'supplier' | 'category' | 'state';
@@ -71,6 +105,115 @@ const FAILED = new Set(['Failed', 'Expired', 'Cancelled']);
 const DELIVERED = new Set(['Delivered', 'Settled']);
 const DAY = 86_400_000;
 const ratio = (a: number, b: number): number => (b === 0 ? 0 : a / b);
+
+/**
+ * Individual components that make up the supplier risk score (#300).
+ * Each component is independently meaningful; the final score is their weighted combination.
+ *
+ * Formula:
+ *   score = 0.5 × disputeRate7d + 0.5 × failureRate7d
+ *
+ * Both inputs are fractions in [0, 1]. The resulting score is in [0, 1].
+ * Components are ordered deterministically (supplier ascending) so the admin table is stable.
+ */
+export interface RiskScoreComponents {
+  supplier: string;
+  /** Fraction of delivered pools that attracted a dispute in the last 7 days (disputes ÷ delivered). */
+  disputeRate7d: number;
+  /** Fraction of completed pools (settled + failed) that ended in failure in the last 7 days. */
+  failureRate7d: number;
+  /** Number of delivered pools the supplier had in the last 7 days (denominator for disputeRate7d). */
+  deliveredPools7d: number;
+  /** Number of completed pools the supplier had in the last 7 days (denominator for failureRate7d). */
+  completedPools7d: number;
+  /** Composite score: 0.5 × disputeRate7d + 0.5 × failureRate7d. */
+  score: number;
+}
+
+/**
+ * Returns per-supplier risk score components over the last 7 days (#300).
+ * Results are sorted by supplier address so the admin table order is stable across renders.
+ */
+export function riskScoreComponents(pools: readonly PoolFact[], disputes: readonly DisputeFact[], now: Date): RiskScoreComponents[] {
+  const since = now.getTime() - 7 * DAY;
+
+  const perSupplier = new Map<string, { delivered: number; failed: number; completed: number; disputed: number }>();
+  const disputesByPool = new Map<string, DisputeFact[]>();
+  for (const d of disputes) {
+    const list = disputesByPool.get(d.poolId) ?? [];
+    list.push(d);
+    disputesByPool.set(d.poolId, list);
+  }
+
+  for (const pool of pools) {
+    const entry = perSupplier.get(pool.supplier) ?? { delivered: 0, failed: 0, completed: 0, disputed: 0 };
+    const endedInWindow = pool.endedAt !== null && pool.endedAt.getTime() >= since;
+    const deliveredAt = pool.deliveredAt ?? (DELIVERED.has(pool.state) ? pool.endedAt ?? pool.indexedAt : null);
+    const deliveredInWindow = deliveredAt !== null && deliveredAt.getTime() >= since;
+    const isFailed = FAILED.has(pool.state);
+    const isCompleted = isFailed || pool.state === 'Settled';
+    const isDelivered = DELIVERED.has(pool.state);
+    const hasDispute = (disputesByPool.get(pool.id) ?? []).some((d) => d.openedAt.getTime() >= since);
+
+    if (endedInWindow && isCompleted) entry.completed++;
+    if (endedInWindow && isFailed) entry.failed++;
+    if (deliveredInWindow && isDelivered) entry.delivered++;
+    if (deliveredInWindow && isDelivered && hasDispute) entry.disputed++;
+    perSupplier.set(pool.supplier, entry);
+  }
+
+  return [...perSupplier.entries()]
+    .map(([supplier, v]) => {
+      const disputeRate7d = ratio(v.disputed, v.delivered);
+      const failureRate7d = ratio(v.failed, v.completed);
+      return {
+        supplier,
+        disputeRate7d,
+        failureRate7d,
+        deliveredPools7d: v.delivered,
+        completedPools7d: v.completed,
+        score: 0.5 * disputeRate7d + 0.5 * failureRate7d,
+      };
+    })
+    .sort((a, b) => a.supplier.localeCompare(b.supplier));
+}
+
+/**
+ * Detects rapid organizer and member address reuse across pools (#301).
+ * Returns all pairings that appear in at least `minimumPools` pools and where
+ * the pair's share of either the organizer's or the member's total pools meets `threshold`.
+ * Results are ordered by pool count descending, then by organizer and member addresses ascending.
+ */
+export function detectAddressReuse(
+  facts: readonly AddressReuseFact[],
+  threshold = ADDRESS_REUSE_SHARE_ALERT,
+  minimumPools = ADDRESS_REUSE_MIN_POOLS,
+): AddressReusePairing[] {
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) throw new RangeError('threshold must be between 0 and 1');
+
+  const perOrganizer = new Map<string, number>();
+  const perMember = new Map<string, number>();
+  const pairCounts = new Map<string, { organizerAddress: string; memberAddress: string; pools: number }>();
+
+  for (const f of facts) {
+    perOrganizer.set(f.organizerAddress, (perOrganizer.get(f.organizerAddress) ?? 0) + 1);
+    perMember.set(f.memberAddress, (perMember.get(f.memberAddress) ?? 0) + 1);
+    const key = `${f.organizerAddress}\x00${f.memberAddress}`;
+    const pair = pairCounts.get(key) ?? { organizerAddress: f.organizerAddress, memberAddress: f.memberAddress, pools: 0 };
+    pair.pools++;
+    pairCounts.set(key, pair);
+  }
+
+  return [...pairCounts.values()]
+    .map((pair) => ({
+      ...pair,
+      shareOfOrganizer: ratio(pair.pools, perOrganizer.get(pair.organizerAddress) ?? 0),
+      shareOfMember: ratio(pair.pools, perMember.get(pair.memberAddress) ?? 0),
+    }))
+    .filter((pair) => pair.pools >= minimumPools && (pair.shareOfOrganizer >= threshold || pair.shareOfMember >= threshold))
+    .sort((a, b) => b.pools - a.pools || a.organizerAddress.localeCompare(b.organizerAddress) || a.memberAddress.localeCompare(b.memberAddress));
+}
+
 
 function sliceValue(pool: PoolFact, slice: RiskSlice): string {
   if (slice === 'supplier') return pool.supplier;
@@ -183,6 +326,10 @@ export function riskOverview(pools: readonly PoolFact[], disputes: readonly Disp
 
   const pairs = organizerSupplierPairs(pools);
 
+  // Build address-reuse facts from pool organizer+supplier addresses for wash-trading detection (#301).
+  const reuseFacts: AddressReuseFact[] = pools.map((p) => ({ poolId: p.id, organizerAddress: p.organizer, memberAddress: p.supplier }));
+  const addressReusePairings = detectAddressReuse(reuseFacts, ADDRESS_REUSE_SHARE_ALERT, ADDRESS_REUSE_MIN_POOLS);
+
   const flags: Flag[] = [];
   if (ended7d.length > 0 && failureRate7d > FAILURE_RATE_ALERT) flags.push({ kind: 'FAILURE_RATE', message: `Pool failure rate is ${(failureRate7d * 100).toFixed(1)}% over 7 days (limit ${FAILURE_RATE_ALERT * 100}%)` });
   if (delivered.length > 0 && dispute7d.rate > DISPUTE_RATE_ALERT) flags.push({ kind: 'DISPUTE_RATE', message: `Dispute rate is ${(dispute7d.rate * 100).toFixed(1)}% over 7 days (limit ${DISPUTE_RATE_ALERT * 100}%)` });
@@ -192,10 +339,16 @@ export function riskOverview(pools: readonly PoolFact[], disputes: readonly Disp
       message: `${x.pools} pools (${Math.round(x.shareOfOrganizer * 100)}% of this organizer's) go to one supplier: review for collusion`,
     });
   }
+  for (const r of addressReusePairings) {
+    flags.push({
+      kind: 'ADDRESS_REUSE', subject: `${r.organizerAddress}|${r.memberAddress}`,
+      message: `Address pair appears in ${r.pools} pool(s): organizer share ${Math.round(r.shareOfOrganizer * 100)}%, member share ${Math.round(r.shareOfMember * 100)}%`,
+    });
+  }
 
   return {
     gmv: pools.reduce((s, p) => s + p.gross, 0n),
     escrowHeld: pools.reduce((s, p) => s + p.escrow, 0n),
-    poolsByState, failureRate7d, dispute7d, bySupplier, pairs, flags,
+    poolsByState, failureRate7d, dispute7d, bySupplier, pairs, flags, addressReusePairings,
   };
 }

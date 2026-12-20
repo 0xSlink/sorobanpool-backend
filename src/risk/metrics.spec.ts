@@ -1,4 +1,4 @@
-import { pairConcentration, riskOverview, riskRates, type DisputeFact, type PoolFact } from './metrics.js';
+import { detectAddressReuse, pairConcentration, riskOverview, riskRates, riskScoreComponents, type AddressReuseFact, type DisputeFact, type PoolFact } from './metrics.js';
 
 const now = new Date('2026-10-10T12:00:00Z');
 const ago = (days: number) => new Date(now.getTime() - days * 86_400_000);
@@ -87,5 +87,98 @@ describe('riskOverview', () => {
       value: 'produce',
       failureRate7d: 0, disputeRate7d: 0, failureRate30d: 0, disputeRate30d: 0,
     });
+  });
+});
+
+describe('riskScoreComponents (#300)', () => {
+  it('returns dispute rate, failure rate and composite score per supplier', () => {
+    const p1 = pool({ supplier: 'SA', state: 'Settled', endedAt: ago(1), deliveredAt: ago(1) });
+    const p2 = pool({ supplier: 'SA', state: 'Failed', endedAt: ago(2), deliveredAt: null });
+    const p3 = pool({ supplier: 'SB', state: 'Settled', endedAt: ago(1), deliveredAt: ago(1) });
+    const dispute: DisputeFact = { poolId: p1.id, supplier: 'SA', openedAt: ago(1) };
+    const result = riskScoreComponents([p1, p2, p3], [dispute], now);
+    // sorted by supplier ascending: SA before SB
+    expect(result[0]!.supplier).toBe('SA');
+    expect(result[0]!.disputeRate7d).toBeCloseTo(1); // 1 dispute / 1 delivered
+    expect(result[0]!.failureRate7d).toBeCloseTo(0.5); // 1 failed / 2 completed
+    expect(result[0]!.score).toBeCloseTo(0.75); // 0.5*1 + 0.5*0.5
+    expect(result[1]!.supplier).toBe('SB');
+    expect(result[1]!.score).toBe(0); // no failures or disputes
+  });
+
+  it('returns zero score for a supplier with no completed or delivered pools', () => {
+    const p = pool({ supplier: 'SC', state: 'Open', endedAt: null });
+    const result = riskScoreComponents([p], [], now);
+    expect(result[0]!).toMatchObject({ supplier: 'SC', disputeRate7d: 0, failureRate7d: 0, score: 0 });
+  });
+
+  it('ignores activity older than 7 days', () => {
+    const old = pool({ supplier: 'SD', state: 'Failed', endedAt: ago(10) });
+    const result = riskScoreComponents([old], [], now);
+    expect(result[0]!.failureRate7d).toBe(0);
+    expect(result[0]!.score).toBe(0);
+  });
+});
+
+describe('detectAddressReuse (#301)', () => {
+  const fact = (poolId: string, org: string, member: string): AddressReuseFact => ({ poolId, organizerAddress: org, memberAddress: member });
+
+  it('flags a pair that appears repeatedly above the threshold', () => {
+    const facts = [
+      fact('p1', 'ORG-A', 'MEM-X'),
+      fact('p2', 'ORG-A', 'MEM-X'),
+      fact('p3', 'ORG-A', 'MEM-X'),
+      fact('p4', 'ORG-A', 'MEM-Y'),
+    ];
+    const result = detectAddressReuse(facts, 0.6);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ organizerAddress: 'ORG-A', memberAddress: 'MEM-X', pools: 3 });
+    expect(result[0]!.shareOfOrganizer).toBeCloseTo(0.75);
+    expect(result[0]!.shareOfMember).toBeCloseTo(1);
+  });
+
+  it('does not flag pairs below the minimum pool count', () => {
+    const facts = [fact('p1', 'ORG-B', 'MEM-Z'), fact('p2', 'ORG-B', 'MEM-Z')];
+    expect(detectAddressReuse(facts, 0.6, 3)).toEqual([]);
+  });
+
+  it('sorts results by pool count descending then addresses ascending', () => {
+    const facts = [
+      fact('p1', 'ORG-C', 'MEM-1'), fact('p2', 'ORG-C', 'MEM-1'), fact('p3', 'ORG-C', 'MEM-1'),
+      fact('p4', 'ORG-C', 'MEM-2'), fact('p5', 'ORG-C', 'MEM-2'), fact('p6', 'ORG-C', 'MEM-2'), fact('p7', 'ORG-C', 'MEM-2'),
+    ];
+    const result = detectAddressReuse(facts, 0.3, 2);
+    expect(result[0]!.memberAddress).toBe('MEM-2'); // 4 pools > 3 pools
+    expect(result[1]!.memberAddress).toBe('MEM-1');
+  });
+
+  it('throws for an out-of-range threshold', () => {
+    expect(() => detectAddressReuse([], 1.5)).toThrow(/threshold/);
+  });
+
+  it('returns empty for no input', () => {
+    expect(detectAddressReuse([])).toEqual([]);
+  });
+});
+
+describe('riskOverview includes address reuse (#301)', () => {
+  it('populates addressReusePairings and emits ADDRESS_REUSE flags when above threshold', () => {
+    const colludingPools = [
+      pool({ organizer: 'ORG-X', supplier: 'SUP-X' }),
+      pool({ organizer: 'ORG-X', supplier: 'SUP-X' }),
+      pool({ organizer: 'ORG-X', supplier: 'SUP-X' }),
+      pool({ organizer: 'ORG-X', supplier: 'SUP-Y' }),
+    ];
+    const r = riskOverview(colludingPools, [], now);
+    expect(r.addressReusePairings).toHaveLength(1);
+    expect(r.addressReusePairings[0]).toMatchObject({ organizerAddress: 'ORG-X', memberAddress: 'SUP-X', pools: 3 });
+    expect(r.flags.some((f) => f.kind === 'ADDRESS_REUSE')).toBe(true);
+  });
+
+  it('has empty addressReusePairings for a healthy spread', () => {
+    const healthy = ['A', 'B', 'C', 'D'].map((s) => pool({ organizer: 'ORG-H', supplier: s }));
+    const r = riskOverview(healthy, [], now);
+    expect(r.addressReusePairings).toEqual([]);
+    expect(r.flags.some((f) => f.kind === 'ADDRESS_REUSE')).toBe(false);
   });
 });
