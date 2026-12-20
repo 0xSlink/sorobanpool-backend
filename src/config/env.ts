@@ -28,6 +28,12 @@ export const envSchema = z.object({
   DB_POOL_MAX: z.coerce.number().int().positive().default(DEFAULT_DB_POOL_MAX),
   /** Log query shapes exceeding this duration; parameters are never logged. */
   SLOW_QUERY_THRESHOLD_MS: z.coerce.number().int().positive().default(DEFAULT_SLOW_QUERY_THRESHOLD_MS),
+  /**
+   * Optional read replica for public GET endpoints. When set, catalog and pool list/detail reads are routed here;
+   * the primary is used for writes and authenticated reads. Falls back to the primary on connection failure.
+   * Leave unset (or empty) to use the primary for all reads.
+   */
+  DATABASE_REPLICA_URL: z.string().default(''),
   REDIS_URL: z.string().min(1),
   S3_ENDPOINT: z.string().url(),
   S3_BUCKET_PUBLIC: z.string().min(1),

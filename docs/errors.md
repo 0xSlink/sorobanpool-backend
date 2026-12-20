@@ -21,7 +21,7 @@ with the contract artifacts.
 | Code | Status | Meaning | Client action |
 |---|---|---|---|
 | `VALIDATION` | 400 | The request body, query or path failed validation. The body carries `issues: [{path, message}]` (or a `message` for path ids). | Fix the listed fields. |
-| `RATE_LIMITED` | 429 | More than `RATE_LIMIT_PER_MIN` requests from this IP in a minute. The body carries `retryAfterSecs`. | Wait `retryAfterSecs`, then retry. |
+| `RATE_LIMITED` | 429 | More than `RATE_LIMIT_PER_MIN` requests from this IP in a minute. The body carries `retryAfterSecs`. | Wait `retryAfterSecs`, then retry. See [rate-limiting.md](rate-limiting.md) for the full table and tuning. |
 | `BUSY` | 503 | Too many open Server-Sent Event streams on this API process. | Retry later, or poll `GET /pools/:id`. |
 | `NOT_AVAILABLE` | 501 | Naira payments are not enabled on this deployment. | Hide the naira option. |
 | `NOT_IMPLEMENTED` | 400 | The requested payment method (`NGN` commit) is not supported yet. | Use `USDC`. |

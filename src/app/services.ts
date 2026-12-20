@@ -15,7 +15,7 @@ import { createReporter, type ErrorReporter } from '../observability/errors.js';
 import { PoolPreviewCache } from '../pools/preview-cache.js';
 import { LocalObjectStore, S3ObjectStore, type ObjectStore } from '../evidence/store.js';
 import { ClamAvScanner, DisabledScanner, type MalwareScanner } from '../evidence/malware-scan.js';
-import { PrismaOtpStore, PrismaSessionStore, PrismaUsageStore } from '../persistence/prisma-stores.js';
+import { PrismaOtpStore, PrismaSessionStore, PrismaUsageStore, ReadReplicaClient } from '../persistence/prisma-stores.js';
 import { PiiCipher } from '../common/pii.js';
 import { createVerificationProvider, type VerificationProvider } from '../verification/provider.js';
 import { ResilientSmsSender } from '../notifications/dispatcher.js';
@@ -53,6 +53,11 @@ export class ConsoleSmsSender implements SmsSender {
 export interface Services {
   env: Env;
   prisma: PrismaClient;
+  /**
+   * Routes public read-only GETs to the read replica when one is configured and healthy. Falls back to the
+   * primary transparently on connection failures. Use `replica.client(prisma)` in public GET handlers.
+   */
+  replica: ReadReplicaClient;
   deployments: Deployments;
   chain: ChainPort;
   otp: OtpService;
@@ -93,6 +98,8 @@ export interface BuildOverrides {
   /** Fired for each attestation that trips the spike alert (#130); the API counts it in /metrics. */
   onAttestorSpike?: () => void;
   secrets?: SecretCache;
+  /** Override the read replica; pass `null` to disable even when DATABASE_REPLICA_URL is set (tests). */
+  replica?: ReadReplicaClient | null;
 }
 
 function createScanner(env: Env): MalwareScanner {
@@ -117,6 +124,7 @@ export function buildServices(env: Env, prisma: PrismaClient, deployments: Deplo
     sms,
     reporter: o.reporter ?? createReporter(env.SENTRY_DSN, env.NODE_ENV),
     env, prisma, deployments, chain, attestor, now,
+    replica: o.replica !== undefined ? o.replica ?? new ReadReplicaClient(null) : new ReadReplicaClient(null),
     scanner: o.scanner ?? createScanner(env),
     store: o.store ?? (env.OBJECT_STORE === 's3'
       ? new S3ObjectStore({
