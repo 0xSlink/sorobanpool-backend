@@ -21,6 +21,7 @@ export const ENV_DOCS: Record<keyof typeof envSchema.shape, EnvDoc> = {
   DATABASE_URL: { usedBy: 'all', sensitivity: 'secret', description: 'PostgreSQL connection string; contains the database password.' },
   DB_POOL_MAX: { usedBy: 'all', sensitivity: 'public', description: 'Maximum PostgreSQL connections per process (default 10).' },
   SLOW_QUERY_THRESHOLD_MS: { usedBy: 'all', sensitivity: 'public', description: 'Log parameter-free query shapes and duration when a query exceeds this threshold (default 1000 ms).' },
+  DATABASE_REPLICA_URL: { usedBy: 'all', sensitivity: 'secret', description: 'Optional read-replica PostgreSQL connection string; contains the database password. Empty disables the replica and reads use DATABASE_URL.' },
   REDIS_URL: { usedBy: 'reserved', sensitivity: 'secret', description: 'Redis connection string. Required by the schema, not read yet (rate limits and SSE fan-out are in-process today).' },
   S3_ENDPOINT: { usedBy: 'all', sensitivity: 'public', description: 'S3-compatible endpoint (AWS S3, R2, MinIO) when OBJECT_STORE=s3.' },
   S3_BUCKET_PUBLIC: { usedBy: 'all', sensitivity: 'public', description: 'Bucket for public product photos (re-encoded WebP, metadata stripped).' },

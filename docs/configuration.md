@@ -29,6 +29,7 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `DATABASE_URL` | **required** | **secret** | all | PostgreSQL connection string; contains the database password. |
 | `DB_POOL_MAX` | `10` | no | all | Maximum PostgreSQL connections per process (default 10). |
 | `SLOW_QUERY_THRESHOLD_MS` | `1000` | no | all | Log parameter-free query shapes and duration when a query exceeds this threshold (default 1000 ms). |
+| `DATABASE_REPLICA_URL` | `""` | **secret** | all | Optional read-replica PostgreSQL connection string; contains the database password. Empty disables the replica and reads use DATABASE_URL. |
 | `REDIS_URL` | **required** | **secret** | reserved | Redis connection string. Required by the schema, not read yet (rate limits and SSE fan-out are in-process today). |
 | `S3_ENDPOINT` | **required** | no | all | S3-compatible endpoint (AWS S3, R2, MinIO) when OBJECT_STORE=s3. |
 | `S3_BUCKET_PUBLIC` | **required** | no | all | Bucket for public product photos (re-encoded WebP, metadata stripped). |

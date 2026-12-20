@@ -70,6 +70,8 @@ describe('per-user notification rate: fan-out counts do not exceed one notificat
     const notifsByUser = new Map<string, number>();
     for (const n of notifications) notifsByUser.set(n.userId, (notifsByUser.get(n.userId) ?? 0) + 1);
     for (const uid of userIds) expect(notifsByUser.get(uid) ?? 0).toBeLessThanOrEqual(1);
+  });
+});
 
 /**
  * Verify that docs/rate-limiting.md's route table matches the @StrictRateLimit() decorators in the codebase.

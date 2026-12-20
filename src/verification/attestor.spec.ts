@@ -102,7 +102,7 @@ describe('attestor spike alert (#130)', () => {
     const onSpike = vi.fn();
     const { attestor, alerts } = attestorWith(baseline(4), { onSpike });
     expect(DEFAULT_SPIKE_MULTIPLE).toBe(3);
-    for (let i = 0; i < 12; i++) await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review');
+    for (let i = 0; i < 12; i++) await attestor.attest('u', wallet(), 'Trader', 1, `admin-review-${i}`);
     expect(onSpike).not.toHaveBeenCalled();
     expect(alerts.some((m) => m.includes('SPIKE'))).toBe(false);
   });
@@ -110,8 +110,8 @@ describe('attestor spike alert (#130)', () => {
   it('alerts, and counts a metric, on each attestation above the multiple of the baseline', async () => {
     const onSpike = vi.fn();
     const { attestor, alerts } = attestorWith(baseline(4), { onSpike });
-    for (let i = 0; i < 12; i++) await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review');
-    await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review'); // the 13th today
+    for (let i = 0; i < 12; i++) await attestor.attest('u', wallet(), 'Trader', 1, `admin-review-${i}`);
+    await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review-extra'); // the 13th today
     expect(onSpike).toHaveBeenCalledTimes(1);
     const spike = alerts.find((m) => m.includes('SPIKE'))!;
     expect(spike).toContain('13 attestations today');
@@ -122,21 +122,21 @@ describe('attestor spike alert (#130)', () => {
     // Baseline 10 a day: threshold 20 with multiple 2, 30 with the default of 3.
     const low = vi.fn();
     const a = attestorWith(baseline(10), { spikeMultiple: 2, onSpike: low });
-    for (let i = 0; i < 21; i++) await a.attestor.attest('u', wallet(), 'Trader', 1, 'admin-review');
+    for (let i = 0; i < 21; i++) await a.attestor.attest('u', wallet(), 'Trader', 1, `admin-review-${i}`);
     expect(low).toHaveBeenCalledTimes(1);
 
     const dflt = vi.fn();
     const b = attestorWith(baseline(10), { onSpike: dflt });
-    for (let i = 0; i < 21; i++) await b.attestor.attest('u', wallet(), 'Trader', 1, 'admin-review');
+    for (let i = 0; i < 21; i++) await b.attestor.attest('u', wallet(), 'Trader', 1, `admin-review-${i}`);
     expect(dflt).not.toHaveBeenCalled();
   });
 
   it('does not alarm on the first attestations of a quiet day, because of the floor', async () => {
     const onSpike = vi.fn();
     const { attestor } = attestorWith([], { onSpike }); // no baseline at all: average 0
-    for (let i = 0; i < SPIKE_FLOOR; i++) await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review');
+    for (let i = 0; i < SPIKE_FLOOR; i++) await attestor.attest('u', wallet(), 'Trader', 1, `admin-review-${i}`);
     expect(onSpike).not.toHaveBeenCalled();
-    await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review'); // 11th: above the floor of 10
+    await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review-extra'); // 11th: above the floor of 10
     expect(onSpike).toHaveBeenCalledTimes(1);
   });
 
@@ -144,10 +144,10 @@ describe('attestor spike alert (#130)', () => {
     // Baseline 1 a day: threshold max(1 x 3, floor 10) = 10, so the 11th and 12th today spike but are still written.
     const onSpike = vi.fn();
     const { attestor, alerts } = attestorWith(baseline(1), { onSpike, dailyCap: 12 });
-    for (let i = 0; i < 12; i++) await attestor.attest('u', wallet(), 'Trader', 1, 'admin-review');
+    for (let i = 0; i < 12; i++) await attestor.attest('u', wallet(), 'Trader', 1, `admin-review-${i}`);
     expect(onSpike).toHaveBeenCalledTimes(2);
     expect(alerts.filter((m) => m.includes('SPIKE'))).toHaveLength(2);
-    await expect(attestor.attest('u', wallet(), 'Trader', 1, 'admin-review')).rejects.toThrow(/daily cap of 12 reached/);
+    await expect(attestor.attest('u', wallet(), 'Trader', 1, 'admin-review-extra')).rejects.toThrow(/daily cap of 12 reached/);
     expect(onSpike).toHaveBeenCalledTimes(2); // the refused attempt raises no spike
   });
 });
