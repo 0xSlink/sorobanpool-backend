@@ -8,6 +8,7 @@ import { mask } from '../common/pii.js';
 import { KYB_DOCUMENT_KINDS, signUrl } from '../evidence/evidence.js';
 import { storedSources } from '../fx/fx.js';
 import { verHashMatches } from '../verification/attestor.js';
+import { type AddressReuseFact, detectAddressReuse, riskScoreComponents } from '../risk/metrics.js';
 import { KYC_LEVEL } from './kyc.controller.js';
 import { type AuthedUser, CurrentUser, parse, Roles } from './http.js';
 import { prepareAction, walletOf } from './prepare.js';
@@ -360,9 +361,59 @@ export class AdminController {
     return page.map((row) => ({ ...row, data: redactAuditValue(row.data) }));
   }
 
+  /**
+   * Per-supplier risk score components (#300). Returns dispute rate, failure rate, denominator counts, and
+   * composite score for every supplier that had activity in the last 7 days. Results are ordered by supplier
+   * address so the admin table is stable across renders.
+   *
+   * Formula: score = 0.5 × disputeRate7d + 0.5 × failureRate7d (documented in docs/data-retention.md).
+   */
+  @Roles('ADMIN') @Get('admin/risk/score-components')
+  async riskScoreComponents() {
+    const pools = await this.s.prisma.pool.findMany({
+      select: { id: true, state: true, supplierAddress: true, organizerAddress: true, escrowBalance: true, endedAt: true, deliveredAt: true, indexedAt: true },
+    });
+    const disputes = await this.s.prisma.dispute.findMany({
+      select: { poolId: true, openerAddress: true, openedAt: true },
+    });
+    const poolFacts = pools.map((p) => ({
+      id: String(p.id),
+      state: p.state,
+      supplier: p.supplierAddress,
+      organizer: p.organizerAddress,
+      escrow: BigInt(p.escrowBalance.times(1e7).toFixed(0)),
+      gross: 0n,
+      indexedAt: p.indexedAt,
+      endedAt: p.endedAt,
+      deliveredAt: p.deliveredAt,
+    }));
+    const disputeFacts = disputes.map((d) => ({ poolId: String(d.poolId), supplier: d.openerAddress, openedAt: d.openedAt }));
+    return riskScoreComponents(poolFacts, disputeFacts, this.s.now());
+  }
+
+  /**
+   * Detects rapid organizer and member address reuse across pools (#301). Returns all address pairings that
+   * appear together in at least ADDRESS_REUSE_MIN_POOLS pools and whose share of either address's total pools
+   * meets ADDRESS_REUSE_SHARE_ALERT. Results are ordered by pool count descending.
+   */
+  @Roles('ADMIN') @Get('admin/risk/address-reuse')
+  async addressReuse() {
+    const pools = await this.s.prisma.pool.findMany({
+      select: { id: true, organizerAddress: true, supplierAddress: true },
+    });
+    const commitments = await this.s.prisma.commitment.findMany({
+      select: { poolId: true, memberAddress: true },
+    });
+    // Build facts from both organizer↔supplier and organizer↔member address pairings.
+    const facts: AddressReuseFact[] = [
+      ...pools.map((p) => ({ poolId: String(p.id), organizerAddress: p.organizerAddress, memberAddress: p.supplierAddress })),
+      ...commitments.map((c) => ({ poolId: String(c.poolId), organizerAddress: pools.find((p) => p.id === c.poolId)?.organizerAddress ?? '', memberAddress: c.memberAddress })),
+    ].filter((f) => f.organizerAddress !== '');
+    return detectAddressReuse(facts);
+  }
+
   @Roles('ADMIN') @Get('admin/feature-flags')
-  featureFlags() {
-    return {
+  featureFlags() {    return {
       poolDiscoveryV2: this.s.env.FEATURE_POOL_DISCOVERY_V2,
       riskScoringV2: this.s.env.FEATURE_RISK_SCORING_V2,
     };

@@ -13,7 +13,33 @@ Nothing on-chain can be deleted: contracts store only hashes and amounts (no nam
 indexed copies of on-chain data (`ChainEvent`, `Pool`, `Commitment`, `Bond`) are public by nature. They are listed so
 every table is covered.
 
-## Schedule
+## Risk score components (#300)
+
+The admin view at `GET /admin/risk/score-components` breaks the per-supplier risk score into two independently
+documented components. Results are sorted by supplier address so the table order is stable.
+
+| Component | Formula | Denominator |
+|---|---|---|
+| `disputeRate7d` | disputed delivered pools ÷ delivered pools | Pools in `Delivered` or `Settled` state whose `deliveredAt` falls within 7 days |
+| `failureRate7d` | failed pools ÷ completed pools | Pools in `Failed`, `Expired`, `Cancelled`, or `Settled` state whose `endedAt` falls within 7 days |
+| `score` | 0.5 × `disputeRate7d` + 0.5 × `failureRate7d` | Equal-weight combination; both inputs are in [0, 1] so the score is in [0, 1] |
+
+A supplier with no activity in the 7-day window contributes all-zero components (no division by zero).
+
+## Address reuse metric (#301)
+
+`GET /admin/risk/address-reuse` detects repeated tight pairings of organizer and member addresses across pools,
+which may indicate wash trading or coordinated group manipulation.
+
+A pairing is flagged when **both** of these hold:
+1. The organizer–member pair appears together in at least `ADDRESS_REUSE_MIN_POOLS` = 3 pools.
+2. The pair's share of either the organizer's total pools or the member's total pools is at or above
+   `ADDRESS_REUSE_SHARE_ALERT` = 0.60 (60%).
+
+Results are ordered by pool count descending, then by organizer and member addresses ascending, so the most
+significant pairings appear first and the order is stable for identical counts.
+
+
 
 | Category | Tables | Personal data | Retention | Legal basis | Enforced by |
 |---|---|---|---|---|---|
