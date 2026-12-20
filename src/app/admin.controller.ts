@@ -23,6 +23,18 @@ const revokeSchema = z.object({ role: roleSchema, reason: z.enum(REVOCATION_REAS
 const attestationKind = (dbRole: string) => `ATTESTATION:${dbRole}`;
 /** The record kinds that hold a verification of this role, which a revocation marks REVOKED. */
 const verificationKinds = (dbRole: string): string[] => (dbRole === 'TRADER' ? ['KYC', attestationKind(dbRole)] : [attestationKind(dbRole)]);
+const sensitiveAuditKey = /(phone|email|address|secret|token|password|reason|note|text|account|document|credential|payload)/i;
+
+function redactAuditValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactAuditValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+      key,
+      sensitiveAuditKey.test(key) ? '[REDACTED]' : redactAuditValue(item),
+    ]));
+  }
+  return value;
+}
 
 @Controller()
 export class AdminController {
@@ -323,8 +335,37 @@ export class AdminController {
   }
 
   @Roles('ADMIN') @Get('admin/audit')
-  async auditLog(@Query('limit') limit = '50') {
-    return this.s.prisma.auditLog.findMany({ orderBy: { at: 'desc' }, take: Math.min(Number(limit) || 50, 200) });
+  async auditLog(@Res({ passthrough: true }) res: Response, @Query() query: Record<string, string>) {
+    const q = parse(z.object({
+      actorId: z.string().min(1).max(128).optional(),
+      actor: z.string().min(1).max(128).optional(),
+      action: z.string().min(1).max(128).optional(),
+      from: z.coerce.date().optional(),
+      to: z.coerce.date().optional(),
+      cursor: z.string().min(1).optional(),
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+    }).refine((value) => !value.from || !value.to || value.from <= value.to, { message: 'from must not be after to' }), query);
+    const rows = await this.s.prisma.auditLog.findMany({
+      where: {
+        ...((q.actorId ?? q.actor) ? { actorId: q.actorId ?? q.actor } : {}),
+        ...(q.action ? { action: q.action } : {}),
+        ...(q.from || q.to ? { at: { ...(q.from ? { gte: q.from } : {}), ...(q.to ? { lte: q.to } : {}) } } : {}),
+      },
+      orderBy: [{ at: 'desc' }, { id: 'desc' }],
+      take: q.limit + 1,
+      ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
+    });
+    const page = rows.slice(0, q.limit);
+    if (rows.length > q.limit) res.setHeader('X-Next-Cursor', page[page.length - 1]!.id);
+    return page.map((row) => ({ ...row, data: redactAuditValue(row.data) }));
+  }
+
+  @Roles('ADMIN') @Get('admin/feature-flags')
+  featureFlags() {
+    return {
+      poolDiscoveryV2: this.s.env.FEATURE_POOL_DISCOVERY_V2,
+      riskScoringV2: this.s.env.FEATURE_RISK_SCORING_V2,
+    };
   }
 
   private async attest(userId: string, role: Role, level: number): Promise<{ hash: string; verHash: string }> {

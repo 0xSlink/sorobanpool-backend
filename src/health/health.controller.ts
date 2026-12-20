@@ -3,6 +3,7 @@ import { Public } from '../app/http.js';
 import { SERVICES, type Services } from '../app/services.js';
 import { DEFAULT_INDEXER_LAG_ALERT_LEDGERS } from '../config/env.js';
 import { pingRedis } from './redis.js';
+import { databasePoolStats } from '../persistence/prisma-stores.js';
 
 /** Upper bound for each readiness probe, so a hung dependency fails the check instead of hanging the probe. */
 export const READY_CHECK_TIMEOUT_MS = 2_000;
@@ -18,12 +19,13 @@ export interface ReadinessDeps {
   indexerCursor(): Promise<number | undefined>;
   /** PING the Redis server. Resolves on success, rejects with the failure reason. */
   redis(): Promise<unknown>;
+  databasePool?(): ReturnType<typeof databasePoolStats> | Promise<ReturnType<typeof databasePoolStats>>;
 }
 
 export interface Readiness {
   ready: boolean;
   /** `ok`, `skipped`, or the reason the check failed. */
-  checks: { database: string; rpc: string; indexer: string; redis: string };
+  checks: { database: string; rpc: string; indexer: string; redis: string; databasePool: string };
   failing: string[];
 }
 
@@ -76,21 +78,28 @@ export async function checkReadiness(
   timeoutMs = READY_CHECK_TIMEOUT_MS,
   lagAlertLedgers = DEFAULT_INDEXER_LAG_ALERT_LEDGERS,
 ): Promise<Readiness> {
-  const [db, ledger, cursor, redis] = await Promise.allSettled([
+  const [db, ledger, cursor, redis, pool] = await Promise.allSettled([
     within(deps.database(), timeoutMs),
     within(deps.latestLedger(), timeoutMs),
     within(deps.indexerCursor(), timeoutMs),
     within(deps.redis(), timeoutMs),
+    deps.databasePool ? within(Promise.resolve().then(() => deps.databasePool!()), timeoutMs) : Promise.resolve(undefined),
   ]);
+  const poolStats = pool.status === 'fulfilled' ? pool.value : undefined;
+  const poolStatus = pool.status === 'rejected'
+    ? reason(pool.reason)
+    : !poolStats ? 'skipped'
+      : poolStats.waiting > 0 ? `exhausted (${poolStats.waiting} waiting)` : 'ok';
   const checks: Readiness['checks'] = {
     database: db.status === 'fulfilled' ? 'ok' : reason(db.reason),
     rpc: ledger.status === 'fulfilled' ? 'ok' : reason(ledger.reason),
     indexer: signalFrom(ledger, cursor, lagAlertLedgers).detail,
     redis: redis.status === 'fulfilled' ? 'ok' : reason(redis.reason),
+    databasePool: poolStatus,
   };
   // Redis is reported but deliberately not gating: no request path uses it yet, so a Redis outage must not take
   // the API out of rotation. Add 'redis' to this list once a request path depends on it.
-  const gating = ['database', 'rpc', 'indexer'] as const;
+  const gating = ['database', 'rpc', 'indexer', 'databasePool'] as const;
   const failing = gating.filter((k) => checks[k] !== 'ok' && checks[k] !== 'skipped');
   return { ready: failing.length === 0, checks, failing: [...failing] };
 }
@@ -100,6 +109,7 @@ export const readinessDeps = (s: Services): ReadinessDeps => ({
   latestLedger: () => s.chain.latestLedger(),
   indexerCursor: async () => (await s.prisma.indexerCursor.findUnique({ where: { id: 'main' } }))?.lastLedger,
   redis: () => pingRedis(s.env.REDIS_URL),
+  databasePool: () => databasePoolStats(s.prisma),
 });
 
 @Controller('health')
@@ -113,14 +123,16 @@ export class HealthController {
     return this.overrideDeps ?? readinessDeps(this.s);
   }
 
-  /** Kept for existing probes and dashboards, plus the indexer lag signal from #85 and the Redis status. Always answers 200. */
+  /** Kept for existing probes and dashboards; reports pool exhaustion without changing the liveness response code. */
   @Public() @Get()
-  async check(): Promise<{ status: 'ok'; role: string; indexer: IndexerHealth; redis: string }> {
-    const [indexer, redis] = await Promise.all([
+  async check(): Promise<{ status: 'ok' | 'degraded'; role: string; indexer: IndexerHealth; redis: string; databasePool: string }> {
+    const [indexer, redis, pool] = await Promise.all([
       indexerSignal(this.deps, this.s.env.INDEXER_LAG_ALERT_LEDGERS),
       within(this.deps.redis(), READY_CHECK_TIMEOUT_MS).then(() => 'ok', reason),
+      this.deps.databasePool ? Promise.resolve().then(() => this.deps.databasePool!()) : Promise.resolve(undefined),
     ]);
-    return { status: 'ok', role: process.env.ROLE ?? 'api', indexer: indexer.status, redis };
+    const databasePool = !pool ? 'skipped' : pool.waiting > 0 ? `exhausted (${pool.waiting} waiting)` : 'ok';
+    return { status: pool?.waiting ? 'degraded' : 'ok', role: process.env.ROLE ?? 'api', indexer: indexer.status, redis, databasePool };
   }
 
   /** Liveness: the process is up and serving. Never touches a dependency, so an outage cannot cause restart loops. */

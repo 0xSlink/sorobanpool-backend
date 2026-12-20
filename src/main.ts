@@ -24,7 +24,7 @@ async function bootstrap(): Promise<void> {
   loadDotEnv();
   const env = loadEnv();
   const tracing = await initializeTracing(env.OTEL_EXPORTER_OTLP_ENDPOINT, env.ROLE);
-  const prisma = createPrisma(env.DATABASE_URL, undefined, tracing?.tracer);
+  const prisma = createPrisma(env.DATABASE_URL, env.DB_POOL_MAX, tracing?.tracer, env.SLOW_QUERY_THRESHOLD_MS);
   const metrics = new Metrics();
   const services = buildServices(env, prisma, loadDeployments(env.DEPLOYMENTS_FILE), {
     tracer: tracing?.tracer, onAttestorSpike: () => metrics.inc('attestor_spike_alerts_total'),
