@@ -1,5 +1,15 @@
 # API (v1)
 
+## Versioning and deprecation policy
+
+Every response carries an `X-API-Version` header whose value is the current API major version (`1`). Clients can use this to detect a version mismatch when the server is updated.
+
+When a route is deprecated it will additionally carry:
+- `Deprecation: <RFC 7231 date>` — the date from which the route is considered deprecated.
+- `Sunset: <RFC 7231 date>` *(optional)* — the date after which the route will be removed and start returning `410 Gone`.
+
+Callers should log a warning whenever they receive a `Deprecation` header and migrate before the `Sunset` date. Breaking changes will not be introduced without a deprecation window.
+
 Auth is a bearer access token (15 min) from OTP login; refresh tokens rotate and a replayed token revokes the family. Access tokens are tied to individual sessions and stop working as soon as their session is revoked (including logout-all). Routes marked *public* need no token; a valid bearer on a public route is still honoured (an invalid one is treated as anonymous). Errors: `{error, message}`; validation errors are `400 {error:"VALIDATION", fields:[{path, code, message}]}` where `path` is the dot-separated field path, `code` is the zod error code, and `message` describes the problem; contract failures are `422 {error:"CONTRACT_ERROR", contractCode}` (map the code with `src/chain/artifacts/errors.json`).
 
 **Auth/users**: `POST /auth/otp/request`, `/auth/otp/verify`, `/auth/refresh`, `/auth/logout` (public), `POST /auth/logout-all` (requires bearer token; revokes every device session and logs `auth.logout_all`) · passkeys: `GET /auth/passkey` (lists passkeys with id, label, createdAt, lastUsedAt), `POST /auth/passkey/register/{options,verify}` (signed in; verify accepts optional `label` up to 40 characters), `PATCH /auth/passkey/:id` (rename with `{label}`), `DELETE /auth/passkey/:id` (returns `409 {error:"LAST_PASSKEY"}` when deleting the only passkey), `POST /auth/passkey/login/{options,verify}` (public, usernameless; challenges are single use and expire in 5 minutes; login updates lastUsedAt) · `GET|PATCH /me` (includes local account `status`) · `POST /wallets/passkey {passkeyId}` creates the user's passkey smart wallet from a passkey they registered (sponsor-deployed, idempotent; contracts ADR 0006) · `GET /wallets/challenge`, `POST /wallets` bind a classic device-key account instead (testnet fallback for browsers without passkeys) · `POST /suppliers/apply` (runs CAC and bank-account-name checks; an admin still decides), `GET /suppliers/me` · `POST /kyc/start` (BVN or NIN + selfie: identity, liveness, face match; on success the attestor writes level 1 on-chain), `GET /kyc/status` (identifier masked) · `POST /registry/register/prepare`

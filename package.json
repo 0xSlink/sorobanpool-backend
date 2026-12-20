@@ -30,6 +30,7 @@
     "dev:server": "nest build && node dist/dev/dev-server.js",
     "seed": "nest build && node dist/dev/seed.js",
     "test:mutation": "pnpm dlx --package @stryker-mutator/core --package @stryker-mutator/vitest-runner stryker run stryker.config.json",
+    "docs:erd": "node scripts/generate-erd.mjs",
     "licenses:check": "node scripts/check-licenses.mjs",
     "sbom": "pnpm dlx @cyclonedx/cyclonedx-npm@4.2.1 --output-format JSON --output-file dist-sbom/sbom.cdx.json"
   },
