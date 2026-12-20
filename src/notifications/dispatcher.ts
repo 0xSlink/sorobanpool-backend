@@ -58,12 +58,26 @@ const fmtNaira = (usdc: { toString(): string } | number, rate: number): string =
 
 const POOL_END: Record<string, true> = { expired: true, cancelled: true, rejected: true, failed: true };
 
+/** Per-pool, per-template notification counts accumulated during a `NotificationProducer` session. */
+export type FanOutCounts = Map<bigint, Record<string, number>>;
+
 /**
  * Turns committed pool events into member notifications. Called by the indexer only for events that were newly applied,
  * so replays never duplicate messages. `price_break` and `deadline_soon` need extra state and are not produced here.
+ *
+ * Fan-out counts (pool → template → n) accumulate in `getFanOutCounts()` across calls so operators and tests can
+ * inspect the volume produced by a session without querying the database.
  */
 export class NotificationProducer {
+  private readonly counts: FanOutCounts = new Map();
+
   constructor(private readonly db: Db, private readonly rate: () => Promise<number>, private readonly now: () => Date) {}
+
+  /** Returns the accumulated fan-out counts since construction or the last `clearFanOutCounts()` call. */
+  getFanOutCounts(): FanOutCounts { return this.counts; }
+
+  /** Resets accumulated counts; call between test cases or indexer batches as needed. */
+  clearFanOutCounts(): void { this.counts.clear(); }
 
   async onEvent(ev: DecodedEvent): Promise<number> {
     if (ev.contract !== 'group_buy') return 0;
@@ -93,6 +107,11 @@ export class NotificationProducer {
       };
       await enqueue(this.db, u.id, template, vars, this.now());
       n++;
+    }
+    if (n > 0) {
+      const poolCounts = this.counts.get(poolId) ?? {};
+      poolCounts[template] = (poolCounts[template] ?? 0) + n;
+      this.counts.set(poolId, poolCounts);
     }
     return n;
   }
