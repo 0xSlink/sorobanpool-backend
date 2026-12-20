@@ -76,7 +76,7 @@ export class FakeChain implements ChainPort {
 }
 
 export interface Harness {
-  db: TestDb; s: Services; chain: FakeChain; app: NestExpressApplication; http: () => ReturnType<typeof request>;
+  db: TestDb; s: Services; chain: FakeChain; app: NestExpressApplication; controllers: ReturnType<typeof appControllers>; http: () => ReturnType<typeof request>;
   attestor: Keypair; close(): Promise<void>;
   login(phone: string): Promise<{ token: string; userId: string; refreshToken: string; roles: string[] }>;
   bindWallet(token: string, kp: Keypair): Promise<void>;
@@ -109,8 +109,9 @@ export async function startHarness(
   const http = () => request(app.getHttpServer());
   let n = 0;
   const sessions = new Map<string, { token: string; userId: string; refreshToken: string; roles: string[] }>();
+  const controllers = appControllers(s);
   const harness: Harness = {
-    db, s, chain, app, http, attestor,
+    db, s, chain, app, controllers, http, attestor,
     close: async () => { await app.close(); await db.close(); },
     async login(phone) {
       // Admin/arbiter logins are cached: the OTP limiter (3 per 15 minutes per phone) is real and applies in tests too.

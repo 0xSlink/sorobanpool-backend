@@ -1,8 +1,10 @@
 /**
- * Local development seed (#150): a verified supplier with two live offers, an organizer, three traders and one pool
- * in each of the Open, Filled, Delivered and Settled states, with commitments.
+ * Local development seed (#150): a verified supplier with live offers, an organizer, traders and pools
+ * in Open, Filled, Delivered and Settled states, with commitments.
  *
- *   pnpm seed              (builds, then runs dist/dev/seed.js against DATABASE_URL)
+ *   pnpm seed              (small profile, default)
+ *   pnpm seed -- --profile medium
+ *   pnpm seed -- --profile large
  *
  * Idempotent: every row has a fixed id and is upserted, so running it twice creates no duplicates. Refuses to run
  * when NODE_ENV=production or STELLAR_NETWORK=mainnet. The pools are read-model rows only; nothing is sent on-chain.
@@ -20,28 +22,47 @@ export function assertSeedAllowed(env: NodeJS.ProcessEnv): void {
   if (env.STELLAR_NETWORK === 'mainnet') throw new SeedRefused('refusing to seed: STELLAR_NETWORK=mainnet');
 }
 
+export type SeedProfile = 'small' | 'medium' | 'large';
+
+export const SEED_PROFILES: Record<SeedProfile, { traders: number; offers: number; poolsPerState: number; commitmentsPerPool: number }> = {
+  small: { traders: 3, offers: 2, poolsPerState: 1, commitmentsPerPool: 3 },
+  medium: { traders: 25, offers: 10, poolsPerState: 5, commitmentsPerPool: 10 },
+  large: { traders: 100, offers: 40, poolsPerState: 20, commitmentsPerPool: 25 },
+};
+
+export function resolveSeedProfile(name: string | undefined): SeedProfile {
+  const n = (name ?? 'small').toLowerCase();
+  if (n === 'small' || n === 'medium' || n === 'large') return n;
+  throw new SeedRefused(`unknown seed profile "${name}" (expected small, medium, or large)`);
+}
+
 /** Deterministic, valid Stellar addresses for seeded actors (never funded, never used to sign). */
 const address = (n: number): string => Keypair.fromRawEd25519Seed(Buffer.alloc(32, n)).publicKey();
 
 const SUPPLIER = { id: 'seed-supplier', phone: '+2348000000101', name: 'Ada Foods (seed)' };
 const ORGANIZER = { id: 'seed-organizer', phone: '+2348000000102', name: 'Bayo Organizer (seed)' };
-const TRADERS = [1, 2, 3].map((i) => ({ id: `seed-trader-${i}`, phone: `+234800000020${i}`, name: `Trader ${i} (seed)` }));
 
 const POOL_STATES = ['Open', 'Filled', 'Delivered', 'Settled'] as const;
 
 export interface SeedSummary {
+  profile: SeedProfile;
   users: number;
   offers: number;
   pools: number;
   commitments: number;
 }
 
-export async function seed(prisma: PrismaClient, now = new Date()): Promise<SeedSummary> {
+export async function seed(prisma: PrismaClient, now = new Date(), profileName: SeedProfile = 'small'): Promise<SeedSummary> {
+  const profile = SEED_PROFILES[profileName];
   const day = 24 * 60 * 60 * 1000;
+  const traders = Array.from({ length: profile.traders }, (_, i) => {
+    const n = i + 1;
+    return { id: `seed-trader-${n}`, phone: `+23481${String(n).padStart(8, '0')}`, name: `Trader ${n} (seed)`, wallet: address(10 + n) };
+  });
   const people = [
     { ...SUPPLIER, role: 'SUPPLIER', wallet: address(1) },
     { ...ORGANIZER, role: 'ORGANIZER', wallet: address(2) },
-    ...TRADERS.map((t, i) => ({ ...t, role: 'TRADER', wallet: address(10 + i) })),
+    ...traders.map((t) => ({ id: t.id, phone: t.phone, name: t.name, role: 'TRADER', wallet: t.wallet })),
   ];
   for (const p of people) {
     await prisma.user.upsert({
@@ -55,7 +76,7 @@ export async function seed(prisma: PrismaClient, now = new Date()): Promise<Seed
       update: {},
     });
   }
-  for (const t of TRADERS) {
+  for (const t of traders) {
     await prisma.traderProfile.upsert({
       where: { userId: t.id },
       create: { userId: t.id, market: 'Wuse Market', state: 'FCT', lga: 'AMAC' },
@@ -77,10 +98,17 @@ export async function seed(prisma: PrismaClient, now = new Date()): Promise<Seed
     update: {},
   });
 
-  const offers = [
-    { id: 'seed-offer-rice', title: 'Long-grain rice, 50kg bag', unitLabel: 'bag', category: 'grains', tiers: [[10, '72000'], [50, '69000'], [100, '66500']] },
-    { id: 'seed-offer-oil', title: 'Vegetable oil, 25L keg', unitLabel: 'keg', category: 'oil', tiers: [[20, '48000'], [80, '45500']] },
-  ] as const;
+  const offers = Array.from({ length: profile.offers }, (_, i) => {
+    const n = i + 1;
+    const isRice = i % 2 === 0;
+    return {
+      id: `seed-offer-${n}`,
+      title: isRice ? `Long-grain rice ${n}, 50kg bag` : `Vegetable oil ${n}, 25L keg`,
+      unitLabel: isRice ? 'bag' : 'keg',
+      category: isRice ? 'grains' : 'oil',
+      tiers: isRice ? [[10, '72000'], [50, '69000'], [100, '66500']] : [[20, '48000'], [80, '45500']],
+    };
+  });
   for (const o of offers) {
     const tiersNgn = o.tiers.map(([minUnits, priceNgn]) => ({ minUnits, priceNgn }));
     await prisma.offer.upsert({
@@ -88,8 +116,8 @@ export async function seed(prisma: PrismaClient, now = new Date()): Promise<Seed
       create: {
         id: o.id, supplierId: SUPPLIER.id, title: o.title, description: `${o.title}, delivered to the hub (seed data).`,
         unitLabel: o.unitLabel, category: o.category, images: [], tiersNgn,
-        tiersUsdc: tiersNgn.map((t) => ({ minUnits: t.minUnits, unitPrice: String(BigInt(t.priceNgn) * 10_000_000n / 1500n) })),
-        fxQuoteId: 'seed-fx', moq: o.tiers[0][0], maxUnits: 500, maxPerMember: 20, leadTimeHours: 72,
+        tiersUsdc: tiersNgn.map((t) => ({ minUnits: t.minUnits, unitPrice: String(BigInt(String(t.priceNgn)) * 10_000_000n / 1500n) })),
+        fxQuoteId: 'seed-fx', moq: Number(o.tiers[0]![0]), maxUnits: 5000, maxPerMember: 200, leadTimeHours: 72,
         deliveryAreas: [{ state: 'FCT' }], validUntil: new Date(now.getTime() + 30 * day), offerHash: '', status: 'LIVE',
       },
       update: {},
@@ -97,36 +125,46 @@ export async function seed(prisma: PrismaClient, now = new Date()): Promise<Seed
   }
 
   let commitments = 0;
-  for (const [i, state] of POOL_STATES.entries()) {
-    const id = BigInt(9001 + i);
-    const units = [4, 12, 12, 12][i] as number;
-    const ended = state === 'Settled';
-    await prisma.pool.upsert({
-      where: { id },
-      create: {
-        id, offerId: offers[0].id, organizerAddress: address(2), supplierAddress: address(1), hubAddress: 'Wuse Market, Abuja',
-        hubContact: ORGANIZER.phone, hubHash: '', pickupWindow: { from: '09:00', to: '17:00' }, state,
-        totalUnits: units, currentUnitPrice: '480.0000000', fillDeadline: new Date(now.getTime() + (state === 'Open' ? 3 : -3) * day),
-        filledAt: state === 'Open' ? null : new Date(now.getTime() - 2 * day),
-        deliveredAt: state === 'Delivered' || ended ? new Date(now.getTime() - day) : null,
-        endedAt: ended ? now : null, receivedUnits: state === 'Delivered' || ended ? units : null,
-        shareSlug: `seed-pool-${i + 1}`,
-      },
-      update: {},
-    });
-    for (const [j] of TRADERS.entries()) {
-      const memberAddress = address(10 + j);
-      const share = Math.floor(units / TRADERS.length);
-      await prisma.commitment.upsert({
-        where: { poolId_memberAddress: { poolId: id, memberAddress } },
-        create: { poolId: id, memberAddress, units: share, paid: String(share * 480), pickedUp: ended },
+  let poolIndex = 0;
+  for (const state of POOL_STATES) {
+    for (let p = 0; p < profile.poolsPerState; p++) {
+      const id = BigInt(9001 + poolIndex);
+      poolIndex++;
+      const units = 10 + (poolIndex % 5) * 5;
+      const ended = state === 'Settled';
+      await prisma.pool.upsert({
+        where: { id },
+        create: {
+          id, offerId: offers[poolIndex % offers.length]!.id, organizerAddress: address(2), supplierAddress: address(1), hubAddress: 'Wuse Market, Abuja',
+          hubContact: ORGANIZER.phone, hubHash: '', pickupWindow: { from: '09:00', to: '17:00' }, state,
+          totalUnits: units, currentUnitPrice: '480.0000000', fillDeadline: new Date(now.getTime() + (state === 'Open' ? 3 : -3) * day),
+          filledAt: state === 'Open' ? null : new Date(now.getTime() - 2 * day),
+          deliveredAt: state === 'Delivered' || ended ? new Date(now.getTime() - day) : null,
+          endedAt: ended ? now : null, receivedUnits: state === 'Delivered' || ended ? units : null,
+          shareSlug: `seed-pool-${poolIndex}`,
+        },
         update: {},
       });
-      commitments++;
+      const memberCount = Math.min(profile.commitmentsPerPool, traders.length);
+      for (let j = 0; j < memberCount; j++) {
+        const t = traders[j]!;
+        const share = Math.max(1, Math.floor(units / memberCount));
+        await prisma.commitment.upsert({
+          where: { poolId_memberAddress: { poolId: id, memberAddress: t.wallet } },
+          create: { poolId: id, memberAddress: t.wallet, units: share, paid: String(share * 480), pickedUp: ended },
+          update: {},
+        });
+        commitments++;
+      }
     }
   }
 
-  return { users: people.length, offers: offers.length, pools: POOL_STATES.length, commitments };
+  return { profile: profileName, users: people.length, offers: offers.length, pools: POOL_STATES.length * profile.poolsPerState, commitments };
+}
+
+function argValue(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
 }
 
 async function main(): Promise<void> {
@@ -135,10 +173,13 @@ async function main(): Promise<void> {
   assertSeedAllowed(process.env);
   const url = process.env.DATABASE_URL;
   if (!url) throw new SeedRefused('DATABASE_URL is not set (copy .env.example to .env)');
+  const profile = resolveSeedProfile(argValue(process.argv.slice(2), '--profile'));
+  const started = Date.now();
   const prisma = createPrisma(url);
   try {
-    const s = await seed(prisma);
-    console.log(`seeded: ${s.users} users, ${s.offers} offers, ${s.pools} pools (Open, Filled, Delivered, Settled), ${s.commitments} commitments`);
+    const s = await seed(prisma, new Date(), profile);
+    const ms = Date.now() - started;
+    console.log(`seeded (${s.profile}): ${s.users} users, ${s.offers} offers, ${s.pools} pools, ${s.commitments} commitments in ${ms}ms`);
     console.log('re-running is safe: existing seed rows are left unchanged');
   } finally {
     await prisma.$disconnect();

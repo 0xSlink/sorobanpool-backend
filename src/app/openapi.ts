@@ -12,6 +12,96 @@ const METHODS: Record<number, string> = {
 
 const join = (...p: string[]) => '/' + p.map((s) => s.replace(/^\/+|\/+$/g, '')).filter(Boolean).join('/');
 
+/** Nest default verbs when no @Get/@Post/etc. decorator is present. */
+const DEFAULT_METHODS = ['get', 'post', 'put', 'delete', 'patch', 'options', 'head'] as const;
+
+/** Normalize a path the same way Nest/Express matches it: collapse slashes, drop trailing slash, keep leading slash. */
+export function normalizePath(path: string): string {
+  const n = '/' + path.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+  return n === '' ? '/' : n;
+}
+
+/**
+ * Describes a registered HTTP route in the running server. `path` is the full Express path (e.g. `/v1/pools/:id`).
+ */
+export interface RegisteredRoute {
+  method: string;
+  path: string;
+}
+
+/** Read every registered route from a Nest application (after `init()`). */
+export function listRegisteredRoutes(app: { getHttpServer: () => unknown }): RegisteredRoute[] {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const server = app.getHttpServer() as any;
+  const stack: any[] = server?._events?.request?._router?.stack ?? server?._router?.stack ?? [];
+  const out: RegisteredRoute[] = [];
+  const walk = (layers: any[], prefix: string): void => {
+    for (const layer of layers) {
+      if (layer.route?.path !== undefined) {
+        const path = normalizePath(prefix + String(layer.route.path));
+        const methods = Object.keys(layer.route.methods ?? {}).filter((m) => layer.route.methods[m]);
+        for (const m of methods) out.push({ method: m.toLowerCase(), path });
+      } else if (layer.name === 'router' && Array.isArray(layer.handle?.stack)) {
+        // Mounted Nest module/router; the regexp carries the mount prefix.
+        const src: string = layer.regexp?.source ?? '';
+        const m = src.match(/^\\\/\??\\\/?([^\\?]*)/);
+        const seg = m?.[1]?.replace(/\\\//g, '/') ?? '';
+        walk(layer.handle.stack, prefix + (seg ? `/${seg}` : ''));
+      }
+    }
+  };
+  walk(stack, '');
+  // de-dup (Nest can register the same method/path twice in edge cases)
+  const seen = new Set<string>();
+  return out.filter((r) => {
+    const k = `${r.method} ${r.path}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** Operation keys (`get /v1/health`) derived from the OpenAPI paths object. */
+export function listSpecOperations(doc: { paths?: Record<string, Record<string, unknown>> }): Set<string> {
+  const out = new Set<string>();
+  for (const [path, methods] of Object.entries(doc.paths ?? {})) {
+    for (const method of Object.keys(methods)) out.add(`${method.toLowerCase()} ${normalizePath(path)}`);
+  }
+  return out;
+}
+
+/**
+ * Routes that exist on the server but are intentionally undocumented in OpenAPI. Keep narrow and justified.
+ * `/` is the framework root (no controller); everything else should be documented.
+ */
+export const OPENAPI_ROUTE_ALLOWLIST: ReadonlySet<string> = new Set<string>([
+  // e.g. 'get /v1/internal/debug' — none today
+]);
+
+export interface OpenApiDrift {
+  missingInSpec: string[];   // live routes with no spec entry
+  missingInServer: string[]; // spec entries with no live route
+}
+
+/**
+ * Compare live registered routes to the spec. Only v1 API routes are considered; OPTIONS/HEAD and the bare root
+ * are ignored. An allow-listed live route is not reported as missing.
+ */
+export function diffOpenApiRoutes(routes: readonly RegisteredRoute[], doc: { paths?: Record<string, Record<string, unknown>> }): OpenApiDrift {
+  const spec = listSpecOperations(doc);
+  const live = new Set<string>();
+  for (const r of routes) {
+    if (r.method === 'options' || r.method === 'head') continue;
+    const key = `${r.method} ${normalizePath(r.path)}`;
+    if (!key.includes(' /v1/')) continue;
+    if (OPENAPI_ROUTE_ALLOWLIST.has(key)) continue;
+    live.add(key);
+  }
+  const missingInSpec = [...live].filter((k) => !spec.has(k)).sort();
+  const missingInServer = [...spec].filter((k) => k.includes(' /v1/') && !live.has(k) && !OPENAPI_ROUTE_ALLOWLIST.has(k)).sort();
+  return { missingInSpec, missingInServer };
+}
+
 /**
  * Builds an OpenAPI 3.1 document from controller metadata: paths, methods, auth and role requirements, path parameters.
  * Request/response bodies come from openapi-schemas.ts for the operations listed there (#152); the rest are described
