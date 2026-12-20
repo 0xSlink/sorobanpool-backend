@@ -10,6 +10,17 @@ variable must be set for every role even if that role does not read it.
   `literal:` references are refused in production.
 - **Used by** `reserved`: validated by the schema but not read by any code path yet.
 
+## Secret references and rotation
+
+`*_REF` values are resolved by `src/config/secrets.ts` (values are never logged). Supported forms:
+
+- `env:NAME` - read `process.env[NAME]` (default for local/dev).
+- `file:/path` - read the secret from a mounted file (trimmed). Prefer this in production.
+- `literal:value` - development/test only; refused in production.
+
+Rotation: write the new secret, then restart the process. Long-running processes also reload cached
+file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the safest default.
+
 | Variable | Default | Secret | Used by | Description |
 | --- | --- | --- | --- | --- |
 | `ROLE` | `api` | no | all | Process role: api, worker or indexer (one codebase, three roles). |
@@ -20,8 +31,8 @@ variable must be set for every role even if that role does not read it.
 | `S3_ENDPOINT` | **required** | no | all | S3-compatible endpoint (AWS S3, R2, MinIO) when OBJECT_STORE=s3. |
 | `S3_BUCKET_PUBLIC` | **required** | no | all | Bucket for public product photos (re-encoded WebP, metadata stripped). |
 | `S3_BUCKET_EVIDENCE` | **required** | no | all | Private bucket for delivery, dispute and waybill evidence. |
-| `S3_ACCESS_KEY_REF` | **required** | **secret ref** | all | Secret reference for the S3 access key id. |
-| `S3_SECRET_KEY_REF` | **required** | **secret ref** | all | Secret reference for the S3 secret access key. |
+| `S3_ACCESS_KEY_REF` | **required** | **secret ref** | all | Secret reference for the S3 access key id (env:NAME or file:/path). |
+| `S3_SECRET_KEY_REF` | **required** | **secret ref** | all | Secret reference for the S3 secret access key (env:NAME or file:/path). |
 | `JWT_SECRET` | **required** | **secret** | all | Signs access tokens and upload/evidence URLs. At least 32 characters. |
 | `JWT_SECRET_PREVIOUS` | `""` | **secret** | all | Comma-separated retired values of JWT_SECRET, still accepted when verifying access tokens during a rotation. |
 | `JWT_REFRESH_SECRET` | **required** | **secret** | reserved | Refresh-token secret. At least 32 characters; refresh tokens are opaque session rows today. |
@@ -58,6 +69,9 @@ variable must be set for every role even if that role does not read it.
 | `SPONSOR_MIN_RUNWAY_DAYS` | `7` | no | worker | The maintenance job alerts when the sponsor balance covers fewer days than this at the recent average spend. |
 | `KEEPER_EMBEDDED` | `false` | no | api | Run the keeper and maintenance jobs inside the api process (single-process dev setups). |
 | `OBJECT_STORE` | `local` | no | all | local (EVIDENCE_DIR) or s3 (ADR 0008). |
+| `MALWARE_SCANNER` | `disabled` | no | all | clamav (clamd over TCP) or disabled. Production refuses disabled (#41). |
+| `CLAMAV_HOST` | `127.0.0.1` | no | all | Host of the clamd daemon when MALWARE_SCANNER=clamav. |
+| `CLAMAV_PORT` | `3310` | no | all | TCP port of clamd (3310 by default). |
 | `S3_REGION` | `auto` | no | all | S3 region; auto suits R2 and MinIO. |
 | `EVIDENCE_DIR` | `.evidence` | no | all | Root directory for the local object store. |
 | `FX_STATIC` | `1500,1505` | no | all | Comma-separated NGN-per-USD rates for the static FX provider (testnet/dev). |

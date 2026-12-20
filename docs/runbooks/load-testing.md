@@ -43,3 +43,18 @@ No results are recorded yet; fill this in after the first staging run, and add a
 | --- | --- | --- | --- | --- | --- | --- |
 | _pending_ | staging | viewers.js | 1,000 VUs, 5m | | | |
 | _pending_ | staging | commits.js | 100 / 5m | | | |
+
+## Seeding data
+
+Load tests need realistic volumes. Use the deterministic seed (refuses on production/mainnet):
+
+```sh
+pnpm seed -- --profile small    # 5 users, 2 offers, 4 pools, 12 commitments
+pnpm seed -- --profile medium   # 27 users, 10 offers, 20 pools, 200 commitments
+pnpm seed -- --profile large    # 102 users, 40 offers, 80 pools, 2000 commitments
+```
+
+Profiles are idempotent (fixed ids, upserted) so re-running is safe. The `small` profile matches the default
+`pnpm seed` and is suitable for local smoke; `medium`/`large` are sized for staging load runs.
+
+Approximate runtime (local Postgres, developer laptop): small < 1s, medium ~2-5s, large ~10-20s (dominated by DB round-trips).

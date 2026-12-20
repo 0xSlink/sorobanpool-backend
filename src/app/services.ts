@@ -1,7 +1,7 @@
 import { Keypair } from '@stellar/stellar-sdk';
 import type { PrismaClient } from '../generated/prisma/client.js';
 import type { Env } from '../config/env.js';
-import { resolveSecret } from '../config/secrets.js';
+import { SecretCache } from '../config/secrets.js';
 import type { Deployments } from '../chain/deployments.js';
 import { contractNameMap } from '../chain/deployments.js';
 import { ChainService } from '../chain/chain.service.js';
@@ -92,6 +92,7 @@ export interface BuildOverrides {
   tracer?: Tracer;
   /** Fired for each attestation that trips the spike alert (#130); the API counts it in /metrics. */
   onAttestorSpike?: () => void;
+  secrets?: SecretCache;
 }
 
 function createScanner(env: Env): MalwareScanner {
@@ -102,10 +103,11 @@ function createScanner(env: Env): MalwareScanner {
 
 export function buildServices(env: Env, prisma: PrismaClient, deployments: Deployments, o: BuildOverrides = {}): Services {
   const now = o.now ?? (() => new Date());
-  const sponsor = o.chain ? undefined : Keypair.fromSecret(resolveSecret(env.SPONSOR_SECRET_REF, env.NODE_ENV));
+  const secrets = o.secrets ?? new SecretCache(env.NODE_ENV);
+  const sponsor = o.chain ? undefined : Keypair.fromSecret(secrets.get(env.SPONSOR_SECRET_REF));
   const chain =
     o.chain ?? new ChainService({ rpcUrl: env.RPC_URL, horizonUrl: env.HORIZON_URL, passphrase: env.NETWORK_PASSPHRASE, sponsor: sponsor!, deployments, tracer: o.tracer });
-  const attestor = o.attestor ?? Keypair.fromSecret(resolveSecret(env.ATTESTOR_SECRET_REF, env.NODE_ENV));
+  const attestor = o.attestor ?? Keypair.fromSecret(secrets.get(env.ATTESTOR_SECRET_REF));
   const offMainnet = env.NODE_ENV !== 'production' && env.STELLAR_NETWORK !== 'mainnet';
   const fxNames = env.FX_SOURCES.split(',').map((x) => x.trim()).filter(Boolean);
   if (!o.fx && !fxNames.length && env.NODE_ENV === 'production') throw new Error('FX_SOURCES is required in production: static rates would price real money');
@@ -118,7 +120,7 @@ export function buildServices(env: Env, prisma: PrismaClient, deployments: Deplo
     scanner: o.scanner ?? createScanner(env),
     store: o.store ?? (env.OBJECT_STORE === 's3'
       ? new S3ObjectStore({
-        endpoint: env.S3_ENDPOINT, region: env.S3_REGION, accessKeyId: resolveSecret(env.S3_ACCESS_KEY_REF, env.NODE_ENV), secretAccessKey: resolveSecret(env.S3_SECRET_KEY_REF, env.NODE_ENV),
+        endpoint: env.S3_ENDPOINT, region: env.S3_REGION, accessKeyId: secrets.get(env.S3_ACCESS_KEY_REF), secretAccessKey: secrets.get(env.S3_SECRET_KEY_REF),
         buckets: { public: env.S3_BUCKET_PUBLIC, evidence: env.S3_BUCKET_EVIDENCE },
       })
       : new LocalObjectStore(env.EVIDENCE_DIR)),
@@ -129,7 +131,7 @@ export function buildServices(env: Env, prisma: PrismaClient, deployments: Deplo
     fx,
     attestations: new Attestor(prisma, chain, attestor, env.ATTESTOR_DAILY_CAP, now, undefined, { spikeMultiple: env.ATTESTOR_SPIKE_MULTIPLE, onSpike: o.onAttestorSpike }),
     kyc: o.kyc ?? createVerificationProvider(env.KYC_PROVIDER, env.NODE_ENV),
-    pii: new PiiCipher(resolveSecret(env.ENCRYPTION_KEY_ID, env.NODE_ENV)),
+    pii: new PiiCipher(secrets.get(env.ENCRYPTION_KEY_ID)),
   };
   // The anchor reads services.fx at call time, so a replaced provider (tests, a future live source) is honoured.
   if (offMainnet) services.anchor = new MockAnchor(prisma, { quotes: () => services.fx.quotes() }, { pay: (w, s) => chain.payUsdc(w, s) }, now);

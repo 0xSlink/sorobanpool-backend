@@ -132,12 +132,21 @@ export const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
-/** Fails fast with every problem listed; mainnet needs an explicit opt-in (testnet only until the audit). */
+function issueMessage(issue: z.ZodIssue): string {
+  // Never include received values; they may be secrets.
+  if (issue.code === 'invalid_type' && issue.received === 'undefined') return 'is required';
+  return issue.message;
+}
+
+/** Fails fast with every problem listed; values are never echoed (some are secrets). */
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const parsed = envSchema.safeParse(source);
   if (!parsed.success) {
-    const lines = parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`);
-    throw new Error(`Invalid environment:\n${lines.join('\n')}`);
+    const lines = parsed.error.issues.map((i) => {
+      const path = i.path.join('.') || '(root)';
+      return `  - ${path}: ${issueMessage(i)}`;
+    });
+    throw new Error(`Invalid environment (${lines.length} issue${lines.length === 1 ? '' : 's'}):\n${lines.join('\n')}`);
   }
   const d = parsed.data;
   if (d.NODE_ENV === 'production' && (d.OTP_DEV_ECHO || d.BOOTSTRAP_ADMIN_PHONES || d.BOOTSTRAP_ARBITER_PHONES)) {
