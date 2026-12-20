@@ -1,0 +1,17 @@
+{
+  "allowed": [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BlueOak-1.0.0",
+    "EPL-2.0",
+    "FSL-1.1-Apache-2.0",
+    "ISC",
+    "LGPL-3.0-or-later",
+    "MIT",
+    "MIT and ISC",
+    "Python-2.0",
+    "Unlicense"
+  ]
+}

@@ -5,3 +5,6 @@ coverage/
 *.swp
 src/generated
 *.tsbuildinfo
+.stryker-tmp/
+reports/
+dist-sbom/
