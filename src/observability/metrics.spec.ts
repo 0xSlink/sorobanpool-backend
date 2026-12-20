@@ -1,4 +1,4 @@
-import { httpLabels, Metrics } from './metrics.js';
+import { httpLabels, Metrics, recordDatabasePoolMetrics } from './metrics.js';
 import { startHarness, type Harness } from '../../test/harness.js';
 
 describe('Metrics', () => {
@@ -13,6 +13,16 @@ describe('Metrics', () => {
     expect(t).toContain('d_seconds_bucket{r="/p",le="0.1"} 1');
     expect(t).toContain('d_seconds_count{r="/p"} 1');
     expect(t).toContain('g 4');
+  });
+
+  it('exposes PostgreSQL pool active, idle, waiting and max gauges', () => {
+    const m = new Metrics();
+    recordDatabasePoolMetrics(m, { active: 3, idle: 2, waiting: 1, max: 5 });
+    const text = m.render();
+    expect(text).toContain('db_pool_active_connections 3');
+    expect(text).toContain('db_pool_idle_connections 2');
+    expect(text).toContain('db_pool_waiting_connections 1');
+    expect(text).toContain('db_pool_max_connections 5');
   });
 });
 

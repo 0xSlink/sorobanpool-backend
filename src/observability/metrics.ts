@@ -3,6 +3,8 @@ import type { Observable } from 'rxjs';
 import { Public } from '../app/http.js';
 import { SERVICES, type Services } from '../app/services.js';
 import { indexerSignal, readinessDeps } from '../health/health.controller.js';
+import { databasePoolStats } from '../persistence/prisma-stores.js';
+import type { DatabasePoolStats } from '../persistence/prisma-stores.js';
 
 const BUCKETS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
 const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
@@ -64,6 +66,14 @@ export class Metrics {
   }
 }
 
+export function recordDatabasePoolMetrics(metrics: Metrics, pool: DatabasePoolStats | undefined): void {
+  if (!pool) return;
+  metrics.setGauge('db_pool_active_connections', {}, pool.active);
+  metrics.setGauge('db_pool_idle_connections', {}, pool.idle);
+  metrics.setGauge('db_pool_waiting_connections', {}, pool.waiting);
+  metrics.setGauge('db_pool_max_connections', {}, pool.max);
+}
+
 export const METRICS = Symbol('METRICS');
 
 /**
@@ -108,6 +118,7 @@ export class MetricsController {
     ]);
     // Derived from the shared cursor at scrape time, so the gauge works when the indexer runs as a separate role.
     this.m.setGauge('indexer_lag_ledgers', {}, indexer.lag ?? 0);
+    recordDatabasePoolMetrics(this.m, databasePoolStats(this.s.prisma));
     return this.m.render({ sp_notifications_pending: pending, sp_notifications_failed: failed });
   }
 }

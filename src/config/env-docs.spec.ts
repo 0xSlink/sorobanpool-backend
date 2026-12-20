@@ -43,4 +43,11 @@ describe('docs/configuration.md', () => {
     expect(defaultCell('SENTRY_DSN')).toBe('`""`');
     expect(defaultCell('MAINNET_ENABLED')).toBe('`false`');
   });
+
+  it('parses feature flags as booleans and validates pool/query limits', () => {
+    expect(envSchema.shape.FEATURE_POOL_DISCOVERY_V2.parse('true')).toBe(true);
+    expect(envSchema.shape.FEATURE_RISK_SCORING_V2.parse('false')).toBe(false);
+    expect(envSchema.shape.DB_POOL_MAX.parse('12')).toBe(12);
+    expect(envSchema.shape.SLOW_QUERY_THRESHOLD_MS.safeParse('0').success).toBe(false);
+  });
 });

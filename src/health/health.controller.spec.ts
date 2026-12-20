@@ -35,12 +35,20 @@ describe('HealthController', () => {
     });
     expect(await c.check()).toMatchObject({ status: 'ok', redis: 'connect ECONNREFUSED 127.0.0.1:6379' });
   });
+
+  it('reports a degraded health status when the database pool has waiters', async () => {
+    const c = new HealthController(
+      { env: { INDEXER_LAG_ALERT_LEDGERS: DEFAULT_INDEXER_LAG_ALERT_LEDGERS } } as never,
+      { ...healthy(), databasePool: async () => ({ active: 10, idle: 0, waiting: 1, max: 10 }) },
+    );
+    expect(await c.check()).toMatchObject({ status: 'degraded', databasePool: 'exhausted (1 waiting)' });
+  });
 });
 
 // #144: readiness lists each failing dependency, tested with each one failing in turn.
 describe('checkReadiness', () => {
   it('is ready when every dependency is healthy', async () => {
-    expect(await checkReadiness(healthy())).toEqual({ ready: true, failing: [], checks: { database: 'ok', rpc: 'ok', indexer: 'ok', redis: 'ok' } });
+    expect(await checkReadiness(healthy())).toEqual({ ready: true, failing: [], checks: { database: 'ok', rpc: 'ok', indexer: 'ok', redis: 'ok', databasePool: 'skipped' } });
   });
 
   it.each([
@@ -77,6 +85,16 @@ describe('checkReadiness', () => {
     const r = await checkReadiness(healthy(), READY_CHECK_TIMEOUT_MS, 4);
     expect(r.failing).toEqual(['indexer']);
     expect(r.checks.indexer).toMatch(/lagging by 5 ledgers \(limit 4\)/);
+  });
+
+  it('marks readiness degraded when database connections are exhausted', async () => {
+    const r = await checkReadiness({
+      ...healthy(),
+      databasePool: () => ({ active: 10, idle: 0, waiting: 2, max: 10 }),
+    });
+    expect(r.ready).toBe(false);
+    expect(r.failing).toContain('databasePool');
+    expect(r.checks.databasePool).toBe('exhausted (2 waiting)');
   });
 
   it('skips the indexer check before its first run, or when the RPC tip is unknown', async () => {

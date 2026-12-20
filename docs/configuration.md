@@ -27,6 +27,8 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `PORT` | `3000` | no | api | HTTP port the API listens on. |
 | `NODE_ENV` | `development` | no | all | development, test or production. Production refuses literal secrets and dev-only flags. |
 | `DATABASE_URL` | **required** | **secret** | all | PostgreSQL connection string; contains the database password. |
+| `DB_POOL_MAX` | `10` | no | all | Maximum PostgreSQL connections per process (default 10). |
+| `SLOW_QUERY_THRESHOLD_MS` | `1000` | no | all | Log parameter-free query shapes and duration when a query exceeds this threshold (default 1000 ms). |
 | `REDIS_URL` | **required** | **secret** | reserved | Redis connection string. Required by the schema, not read yet (rate limits and SSE fan-out are in-process today). |
 | `S3_ENDPOINT` | **required** | no | all | S3-compatible endpoint (AWS S3, R2, MinIO) when OBJECT_STORE=s3. |
 | `S3_BUCKET_PUBLIC` | **required** | no | all | Bucket for public product photos (re-encoded WebP, metadata stripped). |
@@ -58,6 +60,8 @@ file/env-backed secrets on `SIGHUP` (`SecretCache.reload()`); a restart is the s
 | `SENTRY_DSN` | `""` | **secret** | all | Sentry DSN; empty disables error reporting. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | no | all | OTLP HTTP traces endpoint; empty disables OpenTelemetry tracing. |
 | `MAINNET_ENABLED` | `false` | no | all | Explicit opt-in required for STELLAR_NETWORK=mainnet (testnet only until the audit). |
+| `FEATURE_POOL_DISCOVERY_V2` | `false` | no | all | Enable the pool discovery v2 rollout flag (default false). |
+| `FEATURE_RISK_SCORING_V2` | `false` | no | all | Enable the risk scoring v2 rollout flag (default false). |
 | `OTP_DEV_ECHO` | `false` | no | api | Dev only: return the OTP in the API response. Refused in production. |
 | `BOOTSTRAP_ADMIN_PHONES` | `""` | no | api | Dev only: comma-separated phones that get ADMIN on first login. Refused in production. |
 | `BOOTSTRAP_ARBITER_PHONES` | `""` | no | api | Dev only: comma-separated phones that get ARBITER on first login. Refused in production. |

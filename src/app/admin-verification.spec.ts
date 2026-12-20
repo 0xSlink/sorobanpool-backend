@@ -138,4 +138,45 @@ describe('admin verification: salts, revocation and FX history', () => {
       await h.http().get('/v1/admin/fx').set(auth(u.token)).expect(403);
     });
   });
+
+  describe('GET /admin/audit (#312)', () => {
+    it('filters by actor, action and time, paginates, and redacts sensitive data', async () => {
+      const admin = await h.login(PHONE_ADMIN);
+      const from = new Date('2026-12-01T00:00:00.000Z');
+      await h.s.prisma.auditLog.createMany({
+        data: [
+          { id: 'audit-search-old', actorId: 'audit-actor', action: 'audit.search.test', target: 'user-1', data: { phone: '+2348000000000' }, at: new Date('2026-12-01T12:00:00.000Z') },
+          { id: 'audit-search-new', actorId: 'audit-actor', action: 'audit.search.test', target: 'user-2', data: { details: { reason: 'sensitive text' } }, at: new Date('2026-12-02T12:00:00.000Z') },
+          { id: 'audit-search-other', actorId: 'other-actor', action: 'audit.search.test', target: 'user-3', data: {}, at: new Date('2026-12-02T13:00:00.000Z') },
+        ],
+      });
+      const query = `actorId=audit-actor&action=audit.search.test&from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent('2026-12-03T00:00:00.000Z')}&limit=1`;
+      const first = await h.http().get(`/v1/admin/audit?${query}`).set(auth(admin.token)).expect(200);
+      expect(first.body).toHaveLength(1);
+      expect(first.body[0]).toMatchObject({ id: 'audit-search-new', data: { details: { reason: '[REDACTED]' } } });
+      expect(first.headers['x-next-cursor']).toBe('audit-search-new');
+
+      const second = await h.http().get(`/v1/admin/audit?${query}&cursor=${first.headers['x-next-cursor']}`).set(auth(admin.token)).expect(200);
+      expect(second.body).toHaveLength(1);
+      expect(second.body[0]).toMatchObject({ id: 'audit-search-old', data: { phone: '[REDACTED]' } });
+      expect(second.headers['x-next-cursor']).toBeUndefined();
+      await h.http().get('/v1/admin/audit?from=2026-12-03&to=2026-12-01').set(auth(admin.token)).expect(400);
+    });
+
+    it('exposes feature flags read-only to admins', async () => {
+      const admin = await h.login(PHONE_ADMIN);
+      await h.http().get('/v1/admin/feature-flags').set(auth(admin.token)).expect(200, {
+        poolDiscoveryV2: false,
+        riskScoringV2: false,
+      });
+      h.s.env.FEATURE_POOL_DISCOVERY_V2 = true;
+      h.s.env.FEATURE_RISK_SCORING_V2 = true;
+      await h.http().get('/v1/admin/feature-flags').set(auth(admin.token)).expect(200, {
+        poolDiscoveryV2: true,
+        riskScoringV2: true,
+      });
+      const user = await trader();
+      await h.http().get('/v1/admin/feature-flags').set(auth(user.token)).expect(403);
+    });
+  });
 });

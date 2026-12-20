@@ -1,5 +1,7 @@
 import { PrismaPg } from '@prisma/adapter-pg';
+import { Pool } from 'pg';
 import { Prisma, PrismaClient } from '../generated/prisma/client.js';
+import { DEFAULT_DB_POOL_MAX, DEFAULT_SLOW_QUERY_THRESHOLD_MS } from '../config/env.js';
 import { formatUsdc, toStroops } from '../common/money.js';
 import { ceilingPrice, type Tier } from '../pools/pricing.js';
 import { bigintOrUndefined, decodeEvent, eventPoolId, type RawEvent } from '../indexer/decode.js';
@@ -13,16 +15,61 @@ import type { Tracer } from '../observability/tracing.js';
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
-export function createPrisma(connectionString: string, maxConnections?: number, tracer?: Tracer): PrismaClient {
-  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString, ...(maxConnections ? { max: maxConnections } : {}) }) });
-  if (!tracer) return prisma;
-  return prisma.$extends({
+export interface DatabasePoolStats {
+  active: number;
+  idle: number;
+  waiting: number;
+  max: number;
+}
+
+const pools = new WeakMap<PrismaClient, { pool: Pool; max: number }>();
+
+export function databasePoolStats(prisma: PrismaClient): DatabasePoolStats | undefined {
+  const entry = pools.get(prisma);
+  if (!entry) return undefined;
+  const { pool, max } = entry;
+  return {
+    active: pool.totalCount - pool.idleCount,
+    idle: pool.idleCount,
+    waiting: pool.waitingCount,
+    max,
+  };
+}
+
+export function logSlowQuery<T>(
+  shape: string,
+  thresholdMs: number,
+  execute: () => Promise<T>,
+  logger: (entry: { event: 'slow_query'; query: string; durationMs: number }) => void = (entry) => console.warn(JSON.stringify(entry)),
+  now: () => number = () => performance.now(),
+): Promise<T> {
+  const started = now();
+  return execute().finally(() => {
+    const durationMs = now() - started;
+    if (durationMs >= thresholdMs) logger({ event: 'slow_query', query: shape, durationMs });
+  });
+}
+
+export function createPrisma(
+  connectionString: string,
+  maxConnections = DEFAULT_DB_POOL_MAX,
+  tracer?: Tracer,
+  slowQueryThresholdMs = DEFAULT_SLOW_QUERY_THRESHOLD_MS,
+): PrismaClient {
+  const pool = new Pool({ connectionString, max: maxConnections });
+  const base = new PrismaClient({ adapter: new PrismaPg(pool, { disposeExternalPool: true }) });
+  const prisma = base.$extends({
     query: {
       $allOperations({ model, operation, args, query }) {
-        return traceOperation(tracer, 'prisma.query', { 'db.system': 'postgresql', 'db.operation.name': operation, ...(model ? { 'db.collection.name': model } : {}) }, () => query(args));
+        const execute = () => logSlowQuery(`${model ?? 'query'}:${operation}`, slowQueryThresholdMs, () => query(args));
+        return tracer
+          ? traceOperation(tracer, 'prisma.query', { 'db.system': 'postgresql', 'db.operation.name': operation, ...(model ? { 'db.collection.name': model } : {}) }, execute)
+          : execute();
       },
     },
   }) as PrismaClient;
+  pools.set(prisma, { pool, max: maxConnections });
+  return prisma;
 }
 
 /** Money is stored as USDC decimals (Decimal(38,7)); the app works in stroops (bigint). */

@@ -373,6 +373,10 @@ model AuditLog {
   target  String
   data    Json
   at      DateTime @default(now())
+
+  @@index([actorId, at])
+  @@index([action, at])
+  @@index([at, id])
 }
 
 model PendingAdminAction {

@@ -16,12 +16,18 @@ export const DEFAULT_INDEXER_RETRY_JITTER = 0.2;
 export const DEFAULT_INDEXER_PROGRESS_LOG_LEDGERS = 1000;
 /** Raw ChainEvents for final pools are dropped after this many days (#90). */
 export const DEFAULT_CHAIN_EVENT_RETENTION_DAYS = 180;
+export const DEFAULT_DB_POOL_MAX = 10;
+export const DEFAULT_SLOW_QUERY_THRESHOLD_MS = 1_000;
 
 export const envSchema = z.object({
   ROLE: z.enum(['api', 'worker', 'indexer']).default('api'),
   PORT: z.coerce.number().int().default(3000),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().min(1),
+  /** Maximum PostgreSQL connections per process. */
+  DB_POOL_MAX: z.coerce.number().int().positive().default(DEFAULT_DB_POOL_MAX),
+  /** Log query shapes exceeding this duration; parameters are never logged. */
+  SLOW_QUERY_THRESHOLD_MS: z.coerce.number().int().positive().default(DEFAULT_SLOW_QUERY_THRESHOLD_MS),
   REDIS_URL: z.string().min(1),
   S3_ENDPOINT: z.string().url(),
   S3_BUCKET_PUBLIC: z.string().min(1),
@@ -53,6 +59,8 @@ export const envSchema = z.object({
   SENTRY_DSN: z.string().default(''),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().default(''),
   MAINNET_ENABLED: bool.default(false),
+  FEATURE_POOL_DISCOVERY_V2: bool.default(false),
+  FEATURE_RISK_SCORING_V2: bool.default(false),
   /** Dev only: return the OTP in the API response. Refused in production. */
   OTP_DEV_ECHO: bool.default(false),
   /** Dev only: phones that receive ADMIN / ARBITER on first login. Refused in production. */
