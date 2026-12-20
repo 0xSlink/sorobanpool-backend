@@ -20,6 +20,19 @@ export const CACHE_CONTROL = {
   shareCard: 'public, max-age=60',
 } as const;
 
+/** Current API version string echoed on every response as `X-API-Version` (#309). */
+export const API_VERSION = '1';
+
+/**
+ * Optional deprecation signal attached to a route (#309).
+ * - `deprecationDate`: RFC 7231 date after which the route is considered deprecated (sets `Deprecation` header).
+ * - `sunsetDate`: RFC 7231 date after which the route will be removed (sets `Sunset` header).
+ */
+export interface DeprecationOptions {
+  deprecationDate: string;
+  sunsetDate?: string;
+}
+
 type HttpEnv = Pick<Env, 'PUBLIC_APP_URL' | 'JSON_BODY_LIMIT' | 'UPLOAD_BODY_LIMIT' | 'COMPRESSION_THRESHOLD_BYTES'>;
 
 /**
@@ -37,11 +50,34 @@ export function configureHttp(
   if (opts.tracer) app.use(traceHttpRequest(opts.tracer));
   app.use(helmet());
   app.enableCors({ origin: [env.PUBLIC_APP_URL], credentials: true });
+  // Stamp every response with the API version so clients can detect mismatches (#309).
+  app.use(apiVersionHeader);
   // Small JSON limit keeps a flood of large bodies from exhausting memory; uploads keep their own, larger limit.
   app.useBodyParser('json', { limit: env.JSON_BODY_LIMIT });
   app.useBodyParser('raw', { type: UPLOAD_TYPES, limit: env.UPLOAD_BODY_LIMIT });
   app.use(payloadTooLarge);
   app.use(compressJson(env.COMPRESSION_THRESHOLD_BYTES));
+}
+
+/**
+ * Sets `X-API-Version` on every response (#309).
+ * Routes that are deprecated add `Deprecation` and optionally `Sunset` by calling `setDeprecationHeaders`.
+ */
+export function apiVersionHeader(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('X-API-Version', API_VERSION);
+  next();
+}
+
+/**
+ * Attaches `Deprecation` and (optionally) `Sunset` headers to a response (#309).
+ * Call this inside a route handler or interceptor for any endpoint that is on the way out.
+ *
+ * @example
+ * setDeprecationHeaders(res, { deprecationDate: 'Sat, 01 Jan 2026 00:00:00 GMT', sunsetDate: 'Tue, 01 Jul 2026 00:00:00 GMT' });
+ */
+export function setDeprecationHeaders(res: Response, options: DeprecationOptions): void {
+  res.setHeader('Deprecation', options.deprecationDate);
+  if (options.sunsetDate) res.setHeader('Sunset', options.sunsetDate);
 }
 
 /** Body-parser rejects oversize bodies before any route runs; answer with the API's JSON error shape, not HTML. */
