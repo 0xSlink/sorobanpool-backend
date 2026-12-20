@@ -142,7 +142,7 @@ export type Env = z.infer<typeof envSchema>;
 
 function issueMessage(issue: z.ZodIssue): string {
   // Never include received values; they may be secrets.
-  if (issue.code === 'invalid_type' && issue.received === 'undefined') return 'is required';
+  if (issue.code === 'invalid_type' && issue.input === undefined) return 'is required';
   return issue.message;
 }
 
