@@ -360,6 +360,25 @@ export class AdminController {
     return page.map((row) => ({ ...row, data: redactAuditValue(row.data) }));
   }
 
+  /**
+   * Notification fan-out counts for a pool (#338): total queued notifications grouped by template,
+   * drawn from the members who committed to the pool. Useful for auditing large fan-outs.
+   */
+  @Roles('ADMIN') @Get('admin/pools/:id/notification-counts')
+  async poolNotificationCounts(@Param('id') id: string) {
+    const poolId = BigInt(id);
+    const pool = await this.s.prisma.pool.findUnique({ where: { id: poolId } });
+    if (!pool) throw new NotFoundException('pool not found');
+    const members = await this.s.prisma.commitment.findMany({ where: { poolId } });
+    const users = await this.s.prisma.user.findMany({ where: { walletAddress: { in: members.map((m) => m.memberAddress) } }, select: { id: true } });
+    const userIds = users.map((u) => u.id);
+    if (!userIds.length) return { poolId: id, total: 0, byTemplate: {} };
+    const rows = await this.s.prisma.notification.groupBy({ by: ['template'], where: { userId: { in: userIds } }, _count: { _all: true }, orderBy: { template: 'asc' } });
+    const byTemplate = Object.fromEntries(rows.map((r) => [r.template, r._count._all]));
+    const total = rows.reduce((s, r) => s + r._count._all, 0);
+    return { poolId: id, total, byTemplate };
+  }
+
   @Roles('ADMIN') @Get('admin/feature-flags')
   featureFlags() {
     return {

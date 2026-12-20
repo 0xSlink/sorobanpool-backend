@@ -1,7 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Account, Address, Contract, Keypair, Networks, Operation, StrKey, TransactionBuilder, scValToNative, xdr, type Transaction } from '@stellar/stellar-sdk';
-import { AppModule } from '../src/app/app.module.js';
+import { AppModule, appControllers } from '../src/app/app.module.js';
 import { configureHttp } from '../src/app/http-setup.js';
 import { buildServices, devInbox, type ChainPort, type Services } from '../src/app/services.js';
 import { CONTRACT_NAMES, type ContractName, type Deployments } from '../src/chain/deployments.js';

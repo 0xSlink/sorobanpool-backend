@@ -89,6 +89,35 @@ describe('notification dispatcher', () => {
     expect(msg).toContain('60 units');
   });
 
+  it('fan-out counts accumulate per pool and template, and clear between sessions', async () => {
+    const wallet1 = 'GFANWALLET1';
+    const wallet2 = 'GFANWALLET2';
+    const u1 = await user('+2348020000007', 'EN', wallet1);
+    const u2 = await user('+2348020000008', 'EN', wallet2);
+    const offer = await db().offer.create({ data: {
+      supplierId: u1.id, title: 'Fan-Out Rice', description: 'd', unitLabel: 'bag', category: 'rice', images: [], tiersNgn: [], tiersUsdc: [], fxQuoteId: 'q',
+      moq: 1, maxUnits: 10, maxPerMember: 5, leadTimeHours: 24, deliveryAreas: [], validUntil: day, offerHash: 'h-fan', status: 'LIVE' } });
+    await db().pool.create({ data: { id: 801n, offerId: offer.id, organizerAddress: 'o', supplierAddress: 's', hubAddress: 'Hub A', hubContact: 'c', hubHash: 'hh801',
+      pickupWindow: {}, state: 'Open', fillDeadline: day, shareSlug: 'slug801' } });
+    await db().commitment.create({ data: { poolId: 801n, memberAddress: wallet1, units: 1, paid: '1' } });
+    await db().commitment.create({ data: { poolId: 801n, memberAddress: wallet2, units: 2, paid: '2' } });
+    const p = new NotificationProducer(db(), async () => 1500, () => day);
+    const ev = (event: string): DecodedEvent => ({ id: 'e2', ledger: 2, closedAt: day, contractId: 'C', contract: 'group_buy', event, key: 801n, data: null });
+
+    // Two members → fan-out count of 2 for 'pool_expired'
+    expect(await p.onEvent(ev('expired'))).toBe(2);
+    const counts = p.getFanOutCounts();
+    expect(counts.get(801n)).toEqual({ pool_expired: 2 });
+
+    // A second event on the same pool accumulates
+    expect(await p.onEvent(ev('expired'))).toBe(2);
+    expect(counts.get(801n)).toEqual({ pool_expired: 4 });
+
+    // clearFanOutCounts resets the map
+    p.clearFanOutCounts();
+    expect(p.getFanOutCounts().size).toBe(0);
+  });
+
   it('price_break: names the new tier price and the gap to the next break; silent in the last tier', async () => {
     const wallet = 'GBREAKWALLET';
     const u = await user('+2348020000006', 'EN', wallet);
