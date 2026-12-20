@@ -8,7 +8,7 @@ import { configureHttp } from './app/http-setup.js';
 import { buildServices } from './app/services.js';
 import { loadDeployments } from './chain/deployments.js';
 import { loadEnv } from './config/env.js';
-import { createPrisma } from './persistence/prisma-stores.js';
+import { createPrisma, ReadReplicaClient } from './persistence/prisma-stores.js';
 import { installShutdown } from './app/shutdown.js';
 import { closeRedis } from './health/redis.js';
 import { Metrics } from './observability/metrics.js';
@@ -25,9 +25,15 @@ async function bootstrap(): Promise<void> {
   const env = loadEnv();
   const tracing = await initializeTracing(env.OTEL_EXPORTER_OTLP_ENDPOINT, env.ROLE);
   const prisma = createPrisma(env.DATABASE_URL, env.DB_POOL_MAX, tracing?.tracer, env.SLOW_QUERY_THRESHOLD_MS);
+  const replicaPrisma = env.DATABASE_REPLICA_URL
+    ? createPrisma(env.DATABASE_REPLICA_URL, env.DB_POOL_MAX, tracing?.tracer, env.SLOW_QUERY_THRESHOLD_MS)
+    : null;
+  const replica = new ReadReplicaClient(replicaPrisma, 30_000, (err) => {
+    console.warn(JSON.stringify({ msg: 'replica_fallback', error: err instanceof Error ? err.message : String(err) }));
+  });
   const metrics = new Metrics();
   const services = buildServices(env, prisma, loadDeployments(env.DEPLOYMENTS_FILE), {
-    tracer: tracing?.tracer, onAttestorSpike: () => metrics.inc('attestor_spike_alerts_total'),
+    tracer: tracing?.tracer, onAttestorSpike: () => metrics.inc('attestor_spike_alerts_total'), replica,
   });
 
   const runners: Runner[] = [];
@@ -39,7 +45,7 @@ async function bootstrap(): Promise<void> {
     runners.push(startKeeper(services), startTtlKeeper(services), startMaintenance(services), startNotifier(services), startFxRefresh(services), startDailyReconcile(services));
     console.log('keeper started');
   }
-  const disconnect = () => prisma.$disconnect();
+  const disconnect = () => Promise.all([prisma.$disconnect(), replica.disconnect()]).then(() => undefined);
   if (env.ROLE !== 'api') {
     installShutdown({ runners, disconnect, closeRedis, shutdownTracing: tracing?.shutdown });
     return;

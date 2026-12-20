@@ -72,6 +72,99 @@ export function createPrisma(
   return prisma;
 }
 
+/**
+ * Wraps an optional read-replica PrismaClient.
+ *
+ * `client()` returns the replica when healthy, or falls back to the primary after the first connection error. The
+ * primary is always returned when no replica was configured. Fallback is sticky for `fallbackCooldownMs` to avoid
+ * hammering a replica that is still down; after the cooldown, the replica is tried again.
+ *
+ * Usage: `services.replica.client(services.prisma)` — pass the primary as the fallback argument.
+ */
+export class ReadReplicaClient {
+  private failedAt: number | null = null;
+
+  constructor(
+    private readonly replica: PrismaClient | null,
+    private readonly fallbackCooldownMs = 30_000,
+    private readonly onFallback?: (err: unknown) => void,
+  ) {}
+
+  /** True when a replica is configured and not currently cooling down after a failure. */
+  get available(): boolean {
+    if (!this.replica) return false;
+    if (this.failedAt === null) return true;
+    return Date.now() - this.failedAt >= this.fallbackCooldownMs;
+  }
+
+  /**
+   * Returns a function that runs a database operation, transparently falling back to `primary` on
+   * connection/timeout errors from the replica.
+   *
+   * Example:
+   * ```ts
+   * const db = services.replica.client(services.prisma);
+   * const rows = await db.offer.findMany({ where: { status: 'LIVE' } });
+   * ```
+   */
+  client(primary: PrismaClient): PrismaClient {
+    if (!this.replica || !this.available) return primary;
+    // Return a proxy that delegates every property access to the replica, but intercepts promise-returning
+    // methods to catch connection errors and fall back to the primary.
+    const self = this;
+    return new Proxy(this.replica, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop);
+        if (typeof value !== 'object' || value === null) return value;
+        // Each Prisma model delegate (e.g. prisma.offer) is an object whose methods return Promises.
+        // Wrap the delegate so each method call is guarded.
+        return new Proxy(value as object, {
+          get(modelTarget, methodProp) {
+            const method = Reflect.get(modelTarget, methodProp);
+            if (typeof method !== 'function') return method;
+            return (...args: unknown[]) => {
+              const result: unknown = (method as (...a: unknown[]) => unknown).apply(modelTarget, args);
+              if (!(result instanceof Promise)) return result;
+              return result.catch((err: unknown) => {
+                if (self.isConnectionError(err)) {
+                  self.failedAt = Date.now();
+                  self.onFallback?.(err);
+                  // Re-run against the primary using the same model and method.
+                  const primaryModel = Reflect.get(primary, prop) as Record<string, (...a: unknown[]) => unknown>;
+                  return (primaryModel[methodProp as string])(...args);
+                }
+                throw err;
+              });
+            };
+          },
+        });
+      },
+    }) as PrismaClient;
+  }
+
+  /** Heuristic: treat errors whose message suggests a network or connection problem as replica failures. */
+  private isConnectionError(err: unknown): boolean {
+    if (!(err instanceof Error)) return false;
+    const msg = err.message.toLowerCase();
+    return (
+      msg.includes('connect econnrefused') ||
+      msg.includes('connection refused') ||
+      msg.includes('connection timeout') ||
+      msg.includes('connection terminated') ||
+      msg.includes('enotfound') ||
+      msg.includes('etimedout') ||
+      // Prisma client initialization / engine failure
+      msg.includes('prisma client is unable to connect') ||
+      // pg driver error codes
+      ('code' in err && (err as { code: unknown }).code === 'ECONNREFUSED')
+    );
+  }
+
+  async disconnect(): Promise<void> {
+    await this.replica?.$disconnect();
+  }
+}
+
 /** Money is stored as USDC decimals (Decimal(38,7)); the app works in stroops (bigint). */
 export const toDec = (stroops: bigint): string => formatUsdc(stroops);
 export const fromDec = (d: Prisma.Decimal | string | number): bigint => toStroops(d.toString());
