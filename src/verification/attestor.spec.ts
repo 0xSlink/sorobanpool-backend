@@ -8,15 +8,27 @@ const TODAY = Date.UTC(2026, 10, 22, 12); // 2026-11-22 midday UTC
 
 /** An in-memory auditLog that honours the `action` and `at` (gte/lt) filters the attestor uses. */
 function fakeAudit(seed: { action: string; at: number }[] = []) {
-  const rows = seed.map((r) => ({ action: r.action, at: new Date(r.at) }));
+  const rows: { action: string; at: Date; target?: string; data?: Record<string, unknown> }[] = seed.map((r) => ({ action: r.action, at: new Date(r.at) }));
   const clock = { now: TODAY };
   const prisma = {
     auditLog: {
       count: async ({ where }: { where: { action: string; at: { gte: Date; lt?: Date } } }) =>
         rows.filter((r) => r.action === where.action && r.at >= where.at.gte && (!where.at.lt || r.at < where.at.lt)).length,
-      create: async ({ data }: { data: { action: string } }) => {
-        rows.push({ action: data.action, at: new Date(clock.now) });
+      create: async ({ data }: { data: { action: string; target?: string; data?: Record<string, unknown> } }) => {
+        rows.push({ action: data.action, at: new Date(clock.now), target: data.target, data: data.data });
         return data;
+      },
+      findFirst: async ({ where }: { where: { action: string; target?: string; at: { gte: Date }; data?: { path: string[]; equals: unknown } } }) => {
+        return rows.find((r) => {
+          if (r.action !== where.action) return false;
+          if (where.target !== undefined && r.target !== where.target) return false;
+          if (r.at < where.at.gte) return false;
+          if (where.data && r.data) {
+            const val = r.data[where.data.path[0]!];
+            if (val !== where.data.equals) return false;
+          }
+          return true;
+        }) ?? null;
       },
     },
   };
@@ -137,5 +149,43 @@ describe('attestor spike alert (#130)', () => {
     expect(alerts.filter((m) => m.includes('SPIKE'))).toHaveLength(2);
     await expect(attestor.attest('u', wallet(), 'Trader', 1, 'admin-review')).rejects.toThrow(/daily cap of 12 reached/);
     expect(onSpike).toHaveBeenCalledTimes(2); // the refused attempt raises no spike
+  });
+});
+
+describe('attestor idempotency (#303)', () => {
+  it('returns the same verHash and tx hash when the same userId+providerRef+level is submitted twice', async () => {
+    const { attestor } = attestorWith([]);
+    const w = wallet();
+    const first = await attestor.attest('user-1', w, 'Supplier', 1, 'admin-review');
+    const second = await attestor.attest('user-1', w, 'Supplier', 1, 'admin-review');
+    expect(second.verHash).toBe(first.verHash);
+    expect(second.hash).toBe(first.hash);
+  });
+
+  it('does not increment the daily count on a duplicate approval', async () => {
+    const { attestor } = attestorWith([]);
+    const w = wallet();
+    await attestor.attest('user-2', w, 'Trader', 1, 'admin-review');
+    await attestor.attest('user-2', w, 'Trader', 1, 'admin-review'); // duplicate
+    const count = await attestor.attestedToday();
+    expect(count).toBe(1);
+  });
+
+  it('treats a different level as a different attestation, not a duplicate', async () => {
+    const { attestor } = attestorWith([]);
+    const w = wallet();
+    const first = await attestor.attest('user-3', w, 'Supplier', 1, 'admin-review');
+    const second = await attestor.attest('user-3', w, 'Supplier', 2, 'admin-review');
+    expect(second.verHash).not.toBe(first.verHash);
+    expect(await attestor.attestedToday()).toBe(2);
+  });
+
+  it('treats a different providerRef as a different attestation, not a duplicate', async () => {
+    const { attestor } = attestorWith([]);
+    const w = wallet();
+    const first = await attestor.attest('user-4', w, 'Trader', 1, 'admin-review');
+    const second = await attestor.attest('user-4', w, 'Trader', 1, 'manual-review');
+    expect(second.verHash).not.toBe(first.verHash);
+    expect(await attestor.attestedToday()).toBe(2);
   });
 });

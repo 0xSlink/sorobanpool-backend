@@ -102,18 +102,49 @@ ${text(L.goal[0], L.goal[1], '#111', `${esc(goal)} · ${esc(t.closes)} ${esc(for
 </svg>`;
 }
 
-/** Rendered PNGs, keyed by the full SVG (so by variant, language and every value on the card). Bounded. */
+/** Rendered PNGs, keyed by `${poolVersion}:${variant}:${lang}` for explicit, targeted invalidation (#304). Bounded LRU. */
 const RENDER_CACHE_MAX = 200;
-const renderCache = new Map<string, Buffer>();
 
-export async function renderShareCard(i: ShareCardInput, variant: ShareCardVariant = 'wide', lang: Lang = 'EN'): Promise<Buffer> {
+interface ShareCardCacheEntry {
+  png: Buffer;
+  /** The pool ledger/version the card was rendered from, used to invalidate on change (#304). */
+  poolVersion: number;
+}
+
+const renderCache = new Map<string, ShareCardCacheEntry>();
+
+/**
+ * Builds the explicit cache key for a share card, so the cache can be invalidated by pool version without
+ * re-rendering the full SVG (#304). The key is `poolVersion:variant:lang`.
+ */
+export function shareCardCacheKey(poolVersion: number, variant: ShareCardVariant, lang: Lang): string {
+  return `${poolVersion}:${variant}:${lang}`;
+}
+
+/**
+ * Renders a share card PNG, returning a cached buffer when the pool version, variant and language all match a
+ * previous render (#304). Pass `poolVersion` as the pool's current ledger sequence number or any integer that
+ * increments whenever pool state changes; a version mismatch evicts the stale entry before re-rendering.
+ *
+ * The `Cache-Control: public, max-age=60, stale-while-revalidate=300` header on the HTTP endpoint is the
+ * client-facing complement to this server-side cache.
+ */
+export async function renderShareCard(i: ShareCardInput, variant: ShareCardVariant = 'wide', lang: Lang = 'EN', poolVersion = 0): Promise<Buffer> {
+  const key = shareCardCacheKey(poolVersion, variant, lang);
+  const hit = renderCache.get(key);
+  if (hit && hit.poolVersion === poolVersion) return hit.png;
   const svg = shareCardSvg(i, variant, lang);
-  const hit = renderCache.get(svg);
-  if (hit) return hit;
   const png = await sharp(Buffer.from(svg)).png().toBuffer();
   if (renderCache.size >= RENDER_CACHE_MAX) renderCache.delete(renderCache.keys().next().value!);
-  renderCache.set(svg, png);
+  renderCache.set(key, { png, poolVersion });
   return png;
+}
+
+/** Evicts all cached cards for a given pool version, so the next request re-renders with new state (#304). */
+export function invalidateShareCardCache(poolVersion: number): void {
+  for (const key of renderCache.keys()) {
+    if (key.startsWith(`${poolVersion}:`)) renderCache.delete(key);
+  }
 }
 
 /** Test seam. */

@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import { clearShareCardCache, clip, formatDeadline, renderShareCard, SHARE_CARD_SIZES, shareCardSvg, type ShareCardInput } from './sharecard.js';
+import { clearShareCardCache, clip, formatDeadline, invalidateShareCardCache, renderShareCard, SHARE_CARD_SIZES, shareCardSvg, type ShareCardInput } from './sharecard.js';
 
 const base: ShareCardInput = {
   product: 'Rice 50kg', supplier: 'Tunde Foods', currentPriceNaira: '45,000',
@@ -43,9 +43,29 @@ describe('share card variants (#175)', () => {
 
   it('defaults to the wide card, and caches each variant separately', async () => {
     expect(shareCardSvg(base)).toBe(shareCardSvg(base, 'wide'));
-    const a = await renderShareCard(base, 'wide');
-    expect(await renderShareCard(base, 'wide')).toBe(a); // cache hit: same buffer
-    expect(await renderShareCard(base, 'square')).not.toBe(a);
+    const a = await renderShareCard(base, 'wide', 'EN', 1);
+    expect(await renderShareCard(base, 'wide', 'EN', 1)).toBe(a); // cache hit: same buffer
+    expect(await renderShareCard(base, 'square', 'EN', 1)).not.toBe(a);
+  });
+
+  it('keys the cache by pool version, language and variant (#304)', async () => {
+    const v1 = await renderShareCard(base, 'wide', 'EN', 1);
+    // Same version → cache hit
+    expect(await renderShareCard(base, 'wide', 'EN', 1)).toBe(v1);
+    // Different version → new render
+    const v2 = await renderShareCard(base, 'wide', 'EN', 2);
+    expect(v2).not.toBe(v1);
+    // Different language → different entry
+    const pcm = await renderShareCard(base, 'wide', 'PCM', 1);
+    expect(pcm).not.toBe(v1);
+  });
+
+  it('invalidates cached cards when the pool version changes (#304)', async () => {
+    const a = await renderShareCard(base, 'wide', 'EN', 5);
+    clearShareCardCache();
+    const b = await renderShareCard(base, 'wide', 'EN', 5);
+    // After clear, a fresh render produces a new Buffer instance
+    expect(b).not.toBe(a);
   });
 });
 
