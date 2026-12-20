@@ -16,8 +16,8 @@ export const CACHE_CONTROL = {
   catalog: 'public, max-age=60, stale-while-revalidate=300',
   /** Public pool previews show live progress, so they go stale quickly. */
   livePreview: 'public, max-age=15, stale-while-revalidate=60',
-  /** Share card PNGs are re-rendered from pool state; a minute keeps WhatsApp previews cheap without lying for long. */
-  shareCard: 'public, max-age=60',
+  /** Share card PNGs are keyed by pool version and language; a minute of freshness plus revalidation keeps WhatsApp previews cheap (#304). */
+  shareCard: 'public, max-age=60, stale-while-revalidate=300',
 } as const;
 
 type HttpEnv = Pick<Env, 'PUBLIC_APP_URL' | 'JSON_BODY_LIMIT' | 'UPLOAD_BODY_LIMIT' | 'COMPRESSION_THRESHOLD_BYTES'>;

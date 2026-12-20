@@ -245,13 +245,13 @@ export class PoolsController {
       variant: z.enum(['wide', 'square']).default('wide'),
       lang: z.enum(['en', 'pcm']).default('en'),
     }), query ?? {});
-    const { view, offer } = await this.poolView(BigInt(id));
+    const { view, offer, pool } = await this.poolView(BigInt(id));
     const unitsToMoq = Math.max(0, (view.moq ?? 0) - view.totalUnits);
     return new StreamableFile(await renderShareCard({
       product: offer?.title ?? 'Group buy', supplier: offer?.brand ?? 'Verified supplier', currentPriceNaira: view.currentUnitPriceNaira ?? '—',
       nextBreak: view.nextBreak ? { unitsToGo: view.nextBreak.unitsToGo, priceNaira: view.currentUnitPriceNaira ?? '—' } : undefined,
       unitsToMoq, progressPct: view.progressPct, deadline: view.fillDeadline,
-    }, q.variant, q.lang === 'pcm' ? 'PCM' : 'EN'));
+    }, q.variant, q.lang === 'pcm' ? 'PCM' : 'EN', pool.lastEventLedger));
   }
 
   private async assertCommitCaps(userId: string, wallet: string, poolId: bigint, units: number): Promise<void> {

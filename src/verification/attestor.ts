@@ -105,7 +105,33 @@ export class Attestor {
     this.opts.onSpike?.();
   }
 
+  /**
+   * Returns the existing attestation record when a previous `attest` call for the same `userId`,
+   * `providerRef`, and `level` is already recorded in the audit log (#303). The idempotency key is
+   * the combination of those three fields; a matching entry skips the chain call and returns the
+   * stored `verHash` and `tx` hash without writing a duplicate audit row.
+   */
+  private async findExisting(userId: string, providerRef: string, level: number): Promise<{ hash: string; verHash: string; salt: string } | undefined> {
+    const since = new Date(this.utcMidnight(this.now()));
+    const row = await this.prisma.auditLog.findFirst({
+      where: {
+        action: 'attest',
+        target: userId,
+        at: { gte: since },
+        data: { path: ['providerRef'], equals: providerRef },
+      },
+    });
+    if (!row) return undefined;
+    const d = row.data as Record<string, unknown>;
+    if (d['level'] !== level) return undefined;
+    return { hash: String(d['tx'] ?? ''), verHash: String(d['verHash'] ?? ''), salt: '' };
+  }
+
   async attest(userId: string, wallet: string, role: Role, level: number, providerRef: string, actorId = 'attestor'): Promise<{ hash: string; verHash: string; salt: string }> {
+    // Idempotency: return the existing result when this exact approval was already attested (#303).
+    const existing = await this.findExisting(userId, providerRef, level);
+    if (existing) return existing;
+
     const done = await this.attestedToday();
     if (done >= this.dailyCap) {
       this.alert(`[attestor] ALERT daily cap ${this.dailyCap} reached`);
@@ -116,7 +142,7 @@ export class Attestor {
     const salt = newAttestationSalt();
     const verHash = verHashOf({ userId, providerRef, level, salt });
     const r = await this.chain.invokeServer('registry', 'attest', A.attest(this.key.publicKey(), wallet, role, verHash, level), [this.key]);
-    await this.prisma.auditLog.create({ data: { actorId, action: 'attest', target: userId, data: { role, level, verHash, tx: r.hash } } });
+    await this.prisma.auditLog.create({ data: { actorId, action: 'attest', target: userId, data: { role, level, providerRef, verHash, tx: r.hash } } });
     return { hash: r.hash, verHash, salt };
   }
 }
